@@ -229,6 +229,18 @@ async fn files_stream_up_with_their_bytes() {
 }
 
 #[tokio::test]
+async fn a_relative_file_is_the_checkouts() {
+    both(|r| async move {
+        let mut args = r.args(&[]);
+        args.files = vec!["a.tar.gz".into(), r.repo.join("b.tar.gz")];
+        let p = plan(&r.config, args).await.unwrap();
+        let found: Vec<_> = p.assets.iter().map(|a| (a.name.as_str(), a.path.is_absolute())).collect();
+        assert_eq!(found, [("a.tar.gz", true), ("b.tar.gz", true)]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_missing_file_is_refused_before_the_forge_is_asked() {
     both(|mut r| async move {
         r.url = "http://127.0.0.1:1".into();

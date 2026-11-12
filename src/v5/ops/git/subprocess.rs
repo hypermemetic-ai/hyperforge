@@ -77,9 +77,18 @@ pub(super) fn pull_ff(dir: &Path, remote: &str, branch: &str) -> Result<(), GitE
 
 pub(super) fn push_refs(dir: &Path, remote: &str, branch: Option<&str>) -> Result<(), GitError> {
     ensure_git_repo(dir)?;
-    let mut args: Vec<&str> = vec!["-C", dir.to_str().unwrap_or(""), "push", remote];
-    if let Some(b) = branch {
-        args.push(b);
+    // The branch by name, and its upstream set: a bare `git push` refuses a
+    // branch that has never been pushed, which is the branch a pull request
+    // starts from. With no branch given it is the one checked out; on a
+    // detached HEAD there is none, and git's own answer stands.
+    let current = match branch {
+        Some(_) => None,
+        None => run_git_capture(Some(dir), &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+    };
+    let mut args: Vec<&str> = vec!["-C", dir.to_str().unwrap_or(""), "push"];
+    match branch.or(current.as_deref()) {
+        Some(b) => args.extend(["--set-upstream", remote, b]),
+        None => args.push(remote),
     }
     run_git(None, &args)
 }
