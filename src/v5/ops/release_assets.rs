@@ -312,7 +312,8 @@ pub async fn plan(config_dir: &Path, a: Args) -> Result<Plan, Refused> {
     }
     let mut assets = Vec::with_capacity(a.files.len());
     for f in &a.files {
-        assets.push(describe(f).await?);
+        // A relative path is the checkout's, not the daemon's working directory.
+        assets.push(describe(&a.dir.join(f)).await?);
     }
     for (i, x) in assets.iter().enumerate() {
         if assets[..i].iter().any(|y| y.name == x.name) {
