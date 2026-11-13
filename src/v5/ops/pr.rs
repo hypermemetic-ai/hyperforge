@@ -26,11 +26,11 @@ pub struct Opened {
 
 type Refused = (&'static str, String);
 
-fn api_root() -> String {
+pub(super) fn api_root() -> String {
     std::env::var("HF_GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into())
 }
 
-fn token(config_dir: &Path, owner: &str) -> Result<String, Refused> {
+pub(super) fn token(config_dir: &Path, owner: &str) -> Result<String, Refused> {
     let store = YamlSecretStore::new(config_dir);
     [format!("secrets://github/{owner}/token"), "secrets://github/_default/token".to_string()]
         .iter()
@@ -38,7 +38,7 @@ fn token(config_dir: &Path, owner: &str) -> Result<String, Refused> {
         .ok_or_else(|| ("auth", format!("no token at secrets://github/{owner}/token or github/_default")))
 }
 
-fn api_error(what: &str, status: reqwest::StatusCode, body: &serde_json::Value) -> Refused {
+pub(super) fn api_error(what: &str, status: reqwest::StatusCode, body: &serde_json::Value) -> Refused {
     let detail = body["errors"][0]["message"].as_str().or_else(|| body["message"].as_str()).unwrap_or("");
     ("forge", format!("{what}: {status} {detail}"))
 }

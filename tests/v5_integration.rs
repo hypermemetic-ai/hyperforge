@@ -430,6 +430,10 @@ fn v5daily_5() {
     run_one("v5daily_5").unwrap();
 }
 #[test]
+fn v5daily_6() {
+    run_one("v5daily_6").unwrap();
+}
+#[test]
 fn v5parity_10() {
     run_one("v5parity_10").unwrap();
 }
