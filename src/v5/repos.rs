@@ -108,6 +108,33 @@ pub enum RepoEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         url: Option<String>,
     },
+    /// `fork`: one repository, forked into another organization, or what would be.
+    /// `state` is `planned`, `forked`, `exists` (already a fork of its source
+    /// there) or `failed`; `registered` says the fork was added to the
+    /// organization's repos here.
+    Forked {
+        from: String,
+        to: String,
+        name: String,
+        state: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        private: Option<bool>,
+        registered: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// `fork`: the count of each state.
+    ForkSummary {
+        from: String,
+        to: String,
+        planned: u32,
+        forked: u32,
+        exists: u32,
+        failed: u32,
+        dry_run: bool,
+    },
     /// Emitted by `forge_port_schema` (and harness capability probe).
     /// Names the exact four-field D3 intersection + the three
     /// lifecycle methods pinned by V5PROV-2 (D10).
@@ -2847,6 +2874,87 @@ impl ReposService {
                 Err((code, message)) => yield RepoEvent::Error {
                     code: Some(code.into()), error_class: None, message,
                 },
+            }
+        }
+    }
+
+    /// Fork repositories from one GitHub owner into an organization, and add
+    /// each fork to that organization's repos here. Plans until `execute`.
+    #[plexus_macros::method(params(
+        org = "The org the repositories are forked from",
+        to = "The org the forks are made in (registered here, on GitHub)",
+        names = "Repositories to fork, comma-separated",
+        include = "A glob over the repos registered under `org` (e.g. plexus-*), in place of or beside `names`",
+        execute = "Fork them (default false: say what would be done)"
+    ))]
+    pub async fn fork(
+        &self,
+        org: String,
+        to: String,
+        names: Option<String>,
+        include: Option<String>,
+        execute: Option<Value>,
+    ) -> impl Stream<Item = RepoEvent> + Send + 'static {
+        let config_dir = self.config_dir.clone();
+        stream! {
+            let do_execute = execute.as_ref().is_some_and(|v| to_bool(v, false));
+            let loaded = match load_all(&config_dir) {
+                Ok(l) => l, Err(e) => { yield cfg_error_event(e); return; }
+            };
+            let Some(source) = loaded.orgs.get(&OrgName::from(org.as_str())) else {
+                yield not_found_event(format!("org '{org}' not found")); return;
+            };
+            let Some(dest) = loaded.orgs.get(&OrgName::from(to.as_str())) else {
+                yield not_found_event(format!("org '{to}' not found: add it first (`orgs create`)")); return;
+            };
+            let mut wanted: Vec<String> = names.as_deref().unwrap_or("").split(',')
+                .map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect();
+            if let Some(glob) = include.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+                for r in &source.repos {
+                    let n = r.name.as_str();
+                    if crate::v5::build::chain::glob_match(glob, n) && !wanted.iter().any(|w| w == n) {
+                        wanted.push(n.to_string());
+                    }
+                }
+            }
+            if wanted.is_empty() {
+                yield validation_event("nothing to fork: give `names`, or an `include` that matches a repo of the org"); return;
+            }
+            let args = crate::v5::ops::fork::Args { from: org.clone(), to: to.clone(), names: wanted, execute: do_execute };
+            let forks = match crate::v5::ops::fork::run(&config_dir, &args).await {
+                Ok(f) => f,
+                Err((code, message)) => { yield RepoEvent::Error { code: Some(code.into()), error_class: None, message }; return; }
+            };
+            // Each fork the organization holds now is one of its repos here.
+            let mut updated = dest.clone();
+            let mut added: Vec<String> = Vec::new();
+            if do_execute {
+                for f in forks.iter().filter(|f| f.held()) {
+                    if updated.repos.iter().any(|r| r.name.as_str() == f.name) { continue; }
+                    updated.repos.push(OrgRepo {
+                        name: RepoName::from(f.name.as_str()),
+                        remotes: vec![Remote { url: crate::v5::config::RemoteUrl::from(format!("https://github.com/{to}/{}.git", f.name).as_str()), provider: None }],
+                        forges: None,
+                        metadata: None,
+                    });
+                    added.push(f.name.clone());
+                }
+                if !added.is_empty() {
+                    if let Err(e) = save_org(&config_dir.join("orgs"), &updated) { yield cfg_error_event(e); return; }
+                }
+            }
+            let (mut planned, mut forked, mut exists, mut failed) = (0u32, 0u32, 0u32, 0u32);
+            for f in forks {
+                match f.state { "planned" => planned += 1, "forked" => forked += 1, "exists" => exists += 1, _ => failed += 1 }
+                let registered = dest.repos.iter().any(|r| r.name.as_str() == f.name) || added.contains(&f.name);
+                yield RepoEvent::Forked {
+                    from: org.clone(), to: to.clone(), name: f.name, state: f.state.to_string(),
+                    url: f.url, private: f.private, registered, message: f.message,
+                };
+            }
+            yield RepoEvent::ForkSummary { from: org.clone(), to: to.clone(), planned, forked, exists, failed, dry_run: !do_execute };
+            if failed > 0 {
+                yield RepoEvent::Error { code: Some("partial".into()), error_class: None, message: format!("{failed} could not be forked") };
             }
         }
     }
