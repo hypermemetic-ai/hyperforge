@@ -19,4 +19,4 @@ hf build release_asset --path ~/dev/.../tool --tag v1.2.0 --files dist/a.tar.gz,
 
 It checks each file (size, sha256) and the tag on the forge first. An asset of the same name is refused unless `--replace true`; a failed replace leaves the old asset deleted, and says so.
 
-A coordinated tag across many repos: `hf workspaces tag --help`. A crate chain: [publish](publish.md).
+One tag of one checkout, pushed by name: `hf repos push_tags --path DIR --tags T [--execute true]` ([publish](publish.md)). A coordinated tag across many repos: `hf workspaces tag --help`. A crate chain: [publish](publish.md).

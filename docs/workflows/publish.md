@@ -35,3 +35,14 @@ Channels: `crates.io`, `hackage`, `npm`, `pypi`. Without `--execute true` it onl
 ## Tokens
 
 `secrets://cargo/token`, `secrets://hackage/token`, `secrets://npm/token`, `secrets://pypi/token` (see [secrets](secrets.md)). A token reaches the tool through its environment or a 0600 file removed afterwards, never a command line. For crates.io, cargo's own credential provider (e.g. `pass`) wins when configured.
+
+## Push the tags it made
+
+A published crate's revision is tagged `<crate>-v<version>` in its checkout. The tag is pushed by name:
+
+```
+hf repos push_tags --path ~/dev/.../plexus-login --tags plexus-login-v0.5.0                  # plan
+hf repos push_tags --path ~/dev/.../plexus-login --tags plexus-login-v0.5.0 --execute true   # push
+```
+
+It pushes each named tag as `refs/tags/<tag>` and no other ref, to `origin` unless `--remote` names another. A name that is no tag in the checkout refuses the whole call. A tag the remote holds at the same commit is `up_to_date`; at another commit it is `rejected` and left where it is: a tag is never forced.

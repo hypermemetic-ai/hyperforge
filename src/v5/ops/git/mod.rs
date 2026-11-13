@@ -272,6 +272,76 @@ pub fn push_ref(dir: &Path, remote: &str, refspec: &str) -> Result<(), GitError>
     subprocess::push_ref(dir, remote, refspec)
 }
 
+/// HYPERFORGE-67: what became of one tag in `push_tags`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagState {
+    /// The remote lacks it; a run with `execute` would push it.
+    Planned,
+    /// Pushed now.
+    Pushed,
+    /// The remote holds it at the same commit.
+    UpToDate,
+    /// The remote holds it at another commit (named), or refused the push
+    /// (git's words): left as it is.
+    Rejected(String),
+}
+
+impl TagState {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Pushed => "pushed",
+            Self::UpToDate => "up_to_date",
+            Self::Rejected(_) => "rejected",
+        }
+    }
+}
+
+/// HYPERFORGE-67: one tag of a `push_tags` call: its commit here and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagPush {
+    pub tag: String,
+    pub commit: String,
+    pub state: TagState,
+}
+
+/// HYPERFORGE-67: `tags` of the checkout `dir` to `remote`, each as
+/// `refs/tags/<tag>` and nothing else, never forced. Every name must be a
+/// tag here, or nothing is pushed (`Err` naming those that are not). A tag
+/// the remote holds at the same commit is `UpToDate`; at another,
+/// `Rejected`; one it lacks is pushed with `execute`, `Planned` without.
+pub fn push_tags(dir: &Path, remote: &str, tags: &[String], execute: bool) -> Result<Vec<TagPush>, GitError> {
+    let mut local = Vec::new();
+    let mut missing = Vec::new();
+    for t in tags {
+        // A name git would read as an option or a refspec is no tag.
+        let plain = !t.is_empty() && !t.starts_with('-') && !t.contains([':', '*', ' ', '^', '~', '\\']) && !t.contains("..");
+        match plain.then(|| subprocess::tag_commit(dir, t)).flatten() {
+            Some(sha) => local.push((t.clone(), sha)),
+            None => missing.push(t.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(GitError::Local { code: "unknown_tag", message: format!("no tag {} in {}: nothing pushed", missing.join(", "), dir.display()) });
+    }
+    let held = subprocess::remote_tag_commits(dir, remote, tags)?;
+    let mut out = Vec::new();
+    for (tag, commit) in local {
+        let state = match held.get(&tag) {
+            Some(theirs) if *theirs == commit => TagState::UpToDate,
+            Some(theirs) => TagState::Rejected(format!("{remote} holds {tag} at {theirs}")),
+            None if !execute => TagState::Planned,
+            None => match subprocess::push_tag(dir, remote, &tag) {
+                Ok(()) => TagState::Pushed,
+                Err(e) => TagState::Rejected(e.to_string()),
+            },
+        };
+        out.push(TagPush { tag, commit, state });
+    }
+    Ok(out)
+}
+
 /// HYPERFORGE-60: an unrun `git -C <dir>` command with extra `-c` settings
 /// and environment (credentials go in the environment, never the args).
 pub fn command_with(
