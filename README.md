@@ -31,6 +31,7 @@ take `--dry-run true`. Read the plan first.
 | cut a release of one repo, with files attached | [release](docs/workflows/release.md) |
 | publish crates, Cabal packages or npm packages | [publish](docs/workflows/publish.md) |
 | open a pull request | [pull requests](docs/workflows/pr.md) |
+| fork repositories into another organization | [forking](docs/workflows/fork.md) |
 | push to every forge a repo lives on | [mirroring](docs/workflows/mirroring.md) |
 | find and fix repos that moved on the forge | [doctor](docs/workflows/doctor.md) |
 | run pipelines | [CI](docs/workflows/ci.md) |
