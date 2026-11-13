@@ -138,6 +138,46 @@ pub(super) fn push_ref(dir: &Path, remote: &str, refspec: &str) -> Result<(), Gi
     )
 }
 
+/// HYPERFORGE-67: the commit the tag `tag` names in `dir` (an annotated
+/// tag peeled), or `None` when the checkout holds no such tag.
+pub(super) fn tag_commit(dir: &Path, tag: &str) -> Option<String> {
+    let name = format!("refs/tags/{tag}^{{commit}}");
+    run_git_capture(None, &["-C", dir.to_str().unwrap_or(""), "rev-parse", "--verify", "--quiet", &name])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// HYPERFORGE-67: the commit each of `tags` names on `remote` — those the
+/// remote holds; an annotated tag by its peeled line (`<tag>^{}`).
+pub(super) fn remote_tag_commits(dir: &Path, remote: &str, tags: &[String]) -> Result<std::collections::BTreeMap<String, String>, GitError> {
+    ensure_git_repo(dir)?;
+    // Each tag's own line and, for an annotated one, its peeled line: a
+    // pattern matches a whole name, so the peeled one is asked for by name.
+    let refs: Vec<String> = tags.iter().flat_map(|t| [format!("refs/tags/{t}"), format!("refs/tags/{t}^{{}}")]).collect();
+    let mut args: Vec<&str> = vec!["-C", dir.to_str().unwrap_or(""), "ls-remote", "--tags", remote];
+    args.extend(refs.iter().map(String::as_str));
+    let out = run_git_capture(None, &args)?;
+    let mut held = std::collections::BTreeMap::new();
+    for line in out.lines() {
+        let Some((sha, name)) = line.split_once('\t') else { continue };
+        let Some(name) = name.trim().strip_prefix("refs/tags/") else { continue };
+        match name.strip_suffix("^{}") {
+            // The peeled line is the commit; it wins over the tag object's.
+            Some(tag) => { held.insert(tag.to_string(), sha.to_string()); }
+            None => { held.entry(name.to_string()).or_insert_with(|| sha.to_string()); }
+        }
+    }
+    Ok(held)
+}
+
+/// HYPERFORGE-67: the one tag `tag` to `remote`, never forced: a tag the
+/// remote holds at another commit is git's rejection, returned as it is.
+pub(super) fn push_tag(dir: &Path, remote: &str, tag: &str) -> Result<(), GitError> {
+    let spec = format!("refs/tags/{tag}:refs/tags/{tag}");
+    push_ref(dir, remote, &spec)
+}
+
 pub(super) fn status(dir: &Path) -> Result<StatusSnapshot, GitError> {
     ensure_git_repo(dir)?;
     let out = run_git_capture(

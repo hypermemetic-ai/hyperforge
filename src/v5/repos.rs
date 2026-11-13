@@ -345,6 +345,25 @@ pub enum RepoEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
     },
+    /// HYPERFORGE-67 `push_tags`: one tag — the commit it names in the
+    /// checkout and its state: `planned`, `pushed`, `up_to_date`, `rejected`.
+    TagPush {
+        tag: String,
+        commit: String,
+        remote: String,
+        state: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// HYPERFORGE-67 `push_tags`: the call's count of each state.
+    PushTagsSummary {
+        remote: String,
+        execute: bool,
+        planned: usize,
+        pushed: usize,
+        up_to_date: usize,
+        rejected: usize,
+    },
     RepoStatus {
         path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2612,6 +2631,49 @@ impl ReposService {
                     message: e.to_string(),
                 },
             }
+        }
+    }
+
+    /// HYPERFORGE-67: push named tags of a checkout to its remote, each as
+    /// `refs/tags/<tag>` and no other ref, never forced. Planned unless
+    /// `execute`. A name that is no tag in the checkout refuses the whole
+    /// call; a tag the remote holds at another commit is `rejected` and left.
+    #[plexus_macros::method(params(
+        path = "Repo checkout directory",
+        tags = "Tags to push, by name",
+        remote = "Remote name (default: origin)",
+        execute = "Push (default false: plan only)"
+    ))]
+    pub async fn push_tags(
+        &self,
+        path: String,
+        tags: Vec<String>,
+        remote: Option<String>,
+        execute: Option<bool>,
+    ) -> impl Stream<Item = RepoEvent> + Send + 'static {
+        use crate::v5::ops::git::TagState;
+        stream! {
+            if path.is_empty() {
+                yield validation_event("missing required parameter 'path'"); return;
+            }
+            if tags.is_empty() {
+                yield validation_event("missing required parameter 'tags': name at least one tag"); return;
+            }
+            let dir = std::path::PathBuf::from(&path);
+            let r = remote.unwrap_or_else(|| "origin".into());
+            let do_execute = execute.unwrap_or(false);
+            let done = { let (d, r, t) = (dir.clone(), r.clone(), tags.clone()); crate::v5::ops::git::off_runtime(move || crate::v5::ops::git::push_tags(&d, &r, &t, do_execute)).await };
+            let done = match done {
+                Ok(d) => d,
+                Err(e) => { yield RepoEvent::Error { code: Some(e.code().into()), error_class: None, message: e.to_string() }; return; }
+            };
+            let count = |s: &str| done.iter().filter(|t| t.state.as_str() == s).count();
+            let (planned, pushed, up_to_date, rejected) = (count("planned"), count("pushed"), count("up_to_date"), count("rejected"));
+            for t in done {
+                let reason = match &t.state { TagState::Rejected(why) => Some(why.clone()), _ => None };
+                yield RepoEvent::TagPush { state: t.state.as_str().into(), tag: t.tag, commit: t.commit, remote: r.clone(), reason };
+            }
+            yield RepoEvent::PushTagsSummary { remote: r, execute: do_execute, planned, pushed, up_to_date, rejected };
         }
     }
 
