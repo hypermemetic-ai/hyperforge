@@ -14,6 +14,26 @@ It takes what the included packages need first (`--closure false`: only them), s
 
 Logs: `~/.local/state/hyperforge/publish/<time>/`.
 
+### Independent Cargo roots in one checkout
+
+By default the chain reads the root package and its Cargo workspace members.
+To add independent packages or workspaces, put their directories in the
+checkout's `.hyperforge/chain.toml`. The checkout can have no root manifest.
+
+```toml
+cargo_roots = ["wire", "wire/endpoint"]
+```
+
+Use literal paths inside the checkout. List each root once and leave its
+members to Cargo workspace discovery. Each workspace keeps its own dependency
+order, exclusions and publish settings. The checkout still owns all tags.
+Run the workspace form of `build publish` with explicit package names.
+Hyperforge checks for repeated or missing names, ambiguous packages and
+undiscovered local build or runtime dependencies before querying registries.
+Packages marked `publish = false` or `publish = []` stay out of the plan.
+
+### Custom publish steps
+
 A repo with its own publish step declares it in `.hyperforge/config.toml`:
 
 ```toml

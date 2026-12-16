@@ -666,6 +666,9 @@ struct Group {
 
 pub async fn publish(tx: Tx, a: PublishArgs) {
     let Some((chain, sel)) = discover_selected(&tx, &a.repos, &a.include, &a.exclude, a.closure) else { return };
+    if let Err(e) = chain::validate_release(&chain, &a.include, &sel) {
+        return err(&tx, "validation", e);
+    }
     let order = match chain::order(&chain, &sel) {
         Ok(o) => o,
         Err(e) => return err(&tx, "cycle", e),

@@ -519,11 +519,11 @@ impl BuildService {
             for (r, dir) in &members {
                 let repo = format!("{}/{}", r.org, r.name);
                 let chain = crate::v5::build::chain::discover(&[(repo.clone(), dir.clone())]);
-                if !chain.warnings.is_empty() {
+                if !chain.warnings.is_empty() || !chain.errors.is_empty() {
                     failed += 1;
                     yield BuildEvent::Error {
                         code: Some("manifest_parse_error".into()),
-                        message: chain.warnings.join("; "),
+                        message: [chain.warnings, chain.errors].concat().join("; "),
                     };
                     continue;
                 }
