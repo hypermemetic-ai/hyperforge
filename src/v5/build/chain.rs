@@ -124,22 +124,34 @@ impl Chain {
 /// `.hyperforge/chain.toml`, even when the repo has no root manifest.
 #[must_use]
 pub fn discover(repos: &[(String, PathBuf)]) -> Chain {
+    discover_inner(repos, false)
+}
+
+/// Crates.io releases must not select a same-named Cabal, git or alternate
+/// registry dependency, or treat a private registry allow-list as crates.io.
+pub(super) fn discover_cargo(repos: &[(String, PathBuf)]) -> Chain {
+    discover_inner(repos, true)
+}
+
+fn discover_inner(repos: &[(String, PathBuf)], cargo_only: bool) -> Chain {
     let mut chain = Chain::default();
     for (repo, dir) in repos {
-        if let Err(e) = discover_repo(&mut chain, repo, dir) {
+        if let Err(e) = discover_repo(&mut chain, repo, dir, cargo_only) {
             let message = format!("{repo}: {e}");
-            if chain.configured.contains_key(dir) {
+            if cargo_only || chain.configured.contains_key(dir) {
                 chain.errors.push(message);
             } else {
                 chain.warnings.push(message);
             }
         }
-        discover_cabal(&mut chain, repo, dir);
+        if !cargo_only {
+            discover_cabal(&mut chain, repo, dir);
+        }
     }
     let mut seen: HashMap<&str, &CrateNode> = HashMap::new();
     for c in &chain.crates {
         if let Some(prev) = seen.insert(&c.name, c) {
-            if chain.configured.contains_key(&prev.repo_dir) || chain.configured.contains_key(&c.repo_dir) {
+            if cargo_only || chain.configured.contains_key(&prev.repo_dir) || chain.configured.contains_key(&c.repo_dir) {
                 let message = format!(
                     "ambiguous crate {} in {} and {}",
                     c.name, prev.manifest.display(), c.manifest.display()
@@ -202,7 +214,7 @@ struct ChainConfig {
     cargo_roots: Vec<String>,
 }
 
-fn discover_repo(chain: &mut Chain, repo: &str, dir: &Path) -> Result<(), String> {
+fn discover_repo(chain: &mut Chain, repo: &str, dir: &Path, cargo_only: bool) -> Result<(), String> {
     let mut roots = Vec::new();
     if dir.join("Cargo.toml").is_file() {
         roots.push(dir.to_path_buf());
@@ -247,7 +259,7 @@ fn discover_repo(chain: &mut Chain, repo: &str, dir: &Path) -> Result<(), String
         let root_manifest = ws_root.join("Cargo.toml");
         let root = read_manifest(&root_manifest)?;
         if root.get("package").is_some() {
-            chain.crates.push(package_node(&root, None, repo, dir, &ws_root, &root_manifest)?);
+            chain.crates.push(package_node(&root, None, repo, dir, &ws_root, &root_manifest, cargo_only)?);
         }
         if let Some(ws) = root.get("workspace").and_then(|w| w.as_table()) {
             for member in workspace_members(&ws_root, ws) {
@@ -257,7 +269,7 @@ fn discover_repo(chain: &mut Chain, repo: &str, dir: &Path) -> Result<(), String
                 }
                 let v = read_manifest(&manifest)?;
                 if v.get("package").is_some() {
-                    chain.crates.push(package_node(&v, Some((&root, &ws_root)), repo, dir, &member, &manifest)?);
+                    chain.crates.push(package_node(&v, Some((&root, &ws_root)), repo, dir, &member, &manifest, cargo_only)?);
                 }
             }
         }
@@ -345,6 +357,7 @@ fn package_node(
     repo_dir: &Path,
     dir: &Path,
     manifest: &Path,
+    cargo_only: bool,
 ) -> Result<CrateNode, String> {
     let pkg = v
         .get("package")
@@ -378,6 +391,7 @@ fn package_node(
     });
     let publish = match publish {
         Some(toml::Value::Boolean(b)) => *b,
+        Some(toml::Value::Array(a)) if cargo_only => a.iter().any(|v| v.as_str() == Some("crates-io")),
         Some(toml::Value::Array(a)) => !a.is_empty(),
         _ => true,
     };
@@ -405,7 +419,16 @@ fn package_node(
     }
     for (table, kind) in tables {
         for (key, val) in table {
-            let (package, req, path) = dep_entry(key, val, dir, ws_deps, ws_root);
+            let (val, dir) = if val.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                ws_deps.and_then(|w| w.get(key)).map_or((val, dir), |w| (w, ws_root))
+            } else {
+                (val, dir)
+            };
+            if cargo_only && (val.get("git").is_some() || val.get("registry").is_some()
+                || val.get("registry-index").is_some()) {
+                continue;
+            }
+            let (package, req, path) = dep_entry(key, val, dir);
             deps.push(DepRef { package, kind, req, path });
         }
     }
@@ -428,14 +451,7 @@ fn dep_entry(
     key: &str,
     val: &toml::Value,
     dir: &Path,
-    ws_deps: Option<&toml::value::Table>,
-    ws_root: &Path,
 ) -> (String, Option<String>, Option<PathBuf>) {
-    let (val, dir) = if val.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
-        ws_deps.and_then(|w| w.get(key)).map_or((val, dir), |w| (w, ws_root))
-    } else {
-        (val, dir)
-    };
     match val {
         toml::Value::String(s) => (key.to_string(), Some(s.clone()), None),
         toml::Value::Table(t) => {
@@ -468,6 +484,17 @@ pub fn select(
     exclude: &[String],
     closure: bool,
 ) -> Result<(Vec<usize>, Vec<String>), String> {
+    select_inner(chain, include, exclude, closure, false)
+}
+
+/// An offline inventory can show the position of unpublished, private crates.
+pub(super) fn select_inner(
+    chain: &Chain,
+    include: &[String],
+    exclude: &[String],
+    closure: bool,
+    inventory: bool,
+) -> Result<(Vec<usize>, Vec<String>), String> {
     if include.is_empty() {
         return Err("include is required: name the crates (globs on crate names)".into());
     }
@@ -484,7 +511,7 @@ pub fn select(
             if chain.index_of(&c.name) != Some(i) {
                 continue; // a second crate of that name
             }
-            if c.publish {
+            if c.publish || inventory {
                 picked.insert(i);
                 if !include.iter().any(|p| glob_match(p, &c.name)) {
                     notes.push(format!("include {}: the repo of {}", c.repo_name(), c.name));
@@ -512,7 +539,7 @@ pub fn select(
                 if let Some(e) = chain.ambiguous.get(&dep.name) {
                     return Err(e.clone());
                 }
-                if !dep.publish {
+                if !dep.publish && !inventory {
                     notes.push(format!(
                         "{} needs {}, which is publish = false",
                         chain.crates[i].name, dep.name
@@ -596,20 +623,36 @@ pub fn validate_release(chain: &Chain, include: &[String], sel: &[usize]) -> Res
 /// publish -p … -p …`); a Cabal package is a group of its own.
 /// Dev-dependency edges count unless they make a cycle.
 pub fn order(chain: &Chain, sel: &[usize]) -> Result<Vec<Vec<usize>>, String> {
-    match order_with(chain, sel, true) {
+    match order_with(chain, sel, DevEdges::Versioned) {
         Ok(o) => Ok(o),
-        Err(_) => order_with(chain, sel, false),
+        Err(_) => order_with(chain, sel, DevEdges::Ignore),
     }
 }
 
-fn order_with(chain: &Chain, sel: &[usize], dev: bool) -> Result<Vec<Vec<usize>>, String> {
+/// Pinning a selected path-only dev dependency makes it versioned. Its
+/// registry version must exist too. Reject cycles instead of silently
+/// dropping those edges, and confirm even workspace peers one at a time.
+pub(super) fn patch_order(chain: &Chain, sel: &[usize]) -> Result<Vec<Vec<usize>>, String> {
+    Ok(order_with(chain, sel, DevEdges::LocalAndVersioned)?
+        .into_iter().flatten().map(|i| vec![i]).collect())
+}
+
+#[derive(Clone, Copy)]
+enum DevEdges { Versioned, LocalAndVersioned, Ignore }
+
+fn order_with(chain: &Chain, sel: &[usize], dev: DevEdges) -> Result<Vec<Vec<usize>>, String> {
     let in_sel: BTreeSet<usize> = sel.iter().copied().collect();
     let mut needs: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for &i in sel {
         let set = needs.entry(i).or_default();
         for d in &chain.crates[i].deps {
-            if d.kind == DepKind::Dev && (!dev || d.req.is_none()) {
-                continue;
+            if d.kind == DepKind::Dev {
+                match dev {
+                    DevEdges::Ignore => continue,
+                    DevEdges::Versioned if d.req.is_none() => continue,
+                    DevEdges::LocalAndVersioned if d.req.is_none() && d.path.is_none() => continue,
+                    _ => {}
+                }
             }
             if let Some(j) = chain.index_of(&d.package) {
                 if j != i && in_sel.contains(&j) {
@@ -737,7 +780,7 @@ pub fn set_package_version(doc: &mut toml_edit::DocumentMut, new: &str) -> Resul
     Ok(old)
 }
 
-fn set_str_keep_decor(item: &mut toml_edit::Item, new: &str) {
+pub(super) fn set_str_keep_decor(item: &mut toml_edit::Item, new: &str) {
     let decor = item.as_value().map(|v| v.decor().clone());
     let mut v = toml_edit::Value::from(new);
     if let Some(d) = decor {
@@ -754,11 +797,19 @@ pub fn update_requirements<S: std::hash::BuildHasher>(
     in_set: bool,
 ) -> Vec<ReqChange> {
     let mut changes = Vec::new();
+    dependency_tables(doc, |table, label| update_table(table, label, bumped, in_set, &mut changes));
+    changes
+}
+
+pub(super) fn dependency_tables(
+    doc: &mut toml_edit::DocumentMut,
+    mut visit: impl FnMut(&mut dyn toml_edit::TableLike, &str),
+) {
     let kinds = ["dependencies", "dev-dependencies", "build-dependencies"];
     let root = doc.as_table_mut();
     for kind in kinds {
         if let Some(t) = root.get_mut(kind).and_then(|t| t.as_table_like_mut()) {
-            update_table(t, kind, bumped, in_set, &mut changes);
+            visit(t, kind);
         }
     }
     if let Some(targets) = root.get_mut("target").and_then(|t| t.as_table_like_mut()) {
@@ -767,17 +818,16 @@ pub fn update_requirements<S: std::hash::BuildHasher>(
             for kind in kinds {
                 if let Some(t) = tt.get_mut(kind).and_then(|t| t.as_table_like_mut()) {
                     let label = format!("target.{cfg}.{kind}");
-                    update_table(t, &label, bumped, in_set, &mut changes);
+                    visit(t, &label);
                 }
             }
         }
     }
     if let Some(ws) = root.get_mut("workspace").and_then(|t| t.as_table_like_mut()) {
         if let Some(t) = ws.get_mut("dependencies").and_then(|t| t.as_table_like_mut()) {
-            update_table(t, "workspace.dependencies", bumped, in_set, &mut changes);
+            visit(t, "workspace.dependencies");
         }
     }
-    changes
 }
 
 fn update_table<S: std::hash::BuildHasher>(
@@ -858,19 +908,24 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub(super) const CRATES_IO: &'static str = "https://index.crates.io";
     /// crates.io, unless `HYPERFORGE_CRATES_INDEX` / `HYPERFORGE_CRATES_DL`
     /// say otherwise (a `file://` directory is a registry on disk).
     #[must_use]
     pub fn from_env() -> Self {
         Self {
             index: std::env::var("HYPERFORGE_CRATES_INDEX")
-                .unwrap_or_else(|_| "https://index.crates.io".into()),
+                .unwrap_or_else(|_| Self::CRATES_IO.into()),
             dl: std::env::var("HYPERFORGE_CRATES_DL")
                 .unwrap_or_else(|_| "https://static.crates.io/crates".into()),
         }
     }
 
     async fn fetch(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
+        self.fetch_inner(url, false).await
+    }
+
+    async fn fetch_inner(&self, url: &str, strict: bool) -> Result<Option<Vec<u8>>, String> {
         if let Some(path) = url.strip_prefix("file://") {
             return match std::fs::read(path) {
                 Ok(b) => Ok(Some(b)),
@@ -884,7 +939,7 @@ impl Registry {
             .map_err(|e| e.to_string())?;
         let resp = client.get(url).send().await.map_err(|e| format!("{url}: {e}"))?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND
-            || resp.status() == reqwest::StatusCode::FORBIDDEN
+            || (!strict && resp.status() == reqwest::StatusCode::FORBIDDEN)
         {
             return Ok(None);
         }
@@ -899,6 +954,29 @@ impl Registry {
         let url = format!("{}/{}", self.index.trim_end_matches('/'), index_path(name));
         let Some(body) = self.fetch(&url).await? else { return Ok(Vec::new()) };
         Ok(parse_index(&String::from_utf8_lossy(&body)))
+    }
+
+    /// A registry read that can authorize an upload or a persistent local edit
+    /// must distinguish an absent crate from a denied or malformed response.
+    pub(super) async fn checked_versions(&self, name: &str) -> Result<Vec<Published>, String> {
+        #[derive(Deserialize)]
+        struct Row { name: String, vers: String, yanked: bool }
+        let url = format!("{}/{}", self.index.trim_end_matches('/'), index_path(name));
+        let Some(body) = self.fetch_inner(&url, true).await? else { return Ok(Vec::new()) };
+        let text = std::str::from_utf8(&body).map_err(|e| e.to_string())?;
+        let mut seen = BTreeSet::new();
+        let mut versions = Vec::new();
+        for line in text.lines() {
+            let row: Row = serde_json::from_str(line).map_err(|e| format!("{name}: invalid index: {e}"))?;
+            if row.name != name || !seen.insert(row.vers.clone()) || semver::Version::parse(&row.vers).is_err() {
+                return Err(format!("{name}: invalid index entry for {} {}", row.name, row.vers));
+            }
+            versions.push(Published { version: row.vers, yanked: row.yanked });
+        }
+        if versions.is_empty() {
+            return Err(format!("{name}: empty index response"));
+        }
+        Ok(versions)
     }
 
     /// The `.crate` of `name` at `version`.

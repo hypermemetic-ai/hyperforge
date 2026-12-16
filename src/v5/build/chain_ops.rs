@@ -20,6 +20,9 @@ use super::chain::{self, Chain, CrateNode, PackageKind, Published, Registry};
 use crate::v5::build::hackage::HackageClient;
 use crate::v5::build_service::BuildEvent;
 
+use super::patches::Plan;
+mod sync;
+
 type Tx = UnboundedSender<BuildEvent>;
 
 fn send(tx: &Tx, ev: BuildEvent) {
@@ -146,11 +149,14 @@ async fn cargo_package_files(c: &CrateNode) -> Result<Vec<String>, String> {
 /// cargo would package (cargo's own list, and so cargo's own check);
 /// deletions count. A repo's own `[publish]` step, or a crate cargo cannot
 /// list: every change under its directory.
-async fn blockers(c: &CrateNode, custom: bool) -> Result<Vec<String>, String> {
+async fn blockers(c: &CrateNode, custom: bool, plan: &Plan) -> Result<Vec<String>, String> {
     if c.kind == PackageKind::Cabal {
         return Ok(status(&c.repo_dir, &c.dir, false)?.iter().map(StatusEntry::line).collect());
     }
-    let entries = status(&c.repo_dir, &c.dir, true)?;
+    let mut entries = status(&c.repo_dir, &c.dir, true)?;
+    entries.retain(|e| e.xy != " M" || !plan.files.iter().any(|f| {
+        f.pending && f.path == c.repo_dir.join(&e.path)
+    }));
     if entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -189,30 +195,38 @@ fn untracked_in_sdist(c: &CrateNode, tarball: &Path) -> Result<Vec<String>, Stri
 struct LockSnapshot(Vec<(PathBuf, Option<Vec<u8>>)>);
 
 impl LockSnapshot {
-    fn take<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Self {
+    fn take<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Result<Self, String> {
         let mut seen = std::collections::BTreeSet::new();
         let mut held = Vec::new();
         for root in roots {
             let lock = root.join("Cargo.lock");
             if seen.insert(lock.clone()) {
-                let bytes = std::fs::read(&lock).ok();
+                let bytes = match std::fs::read(&lock) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(format!("{}: {e}", lock.display())),
+                };
                 held.push((lock, bytes));
             }
         }
-        Self(held)
+        Ok(Self(held))
     }
 
     /// Put each back where it moved. Returns what could not be.
-    fn restore(&self) -> Vec<String> {
+    fn restore(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
-        for (lock, before) in &self.0 {
-            let now = std::fs::read(lock).ok();
-            if now == *before {
+        for (lock, before) in self.0.drain(..) {
+            let now = match std::fs::read(&lock) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => { failed.push(format!("{}: {e}", lock.display())); continue; }
+            };
+            if now == before {
                 continue;
             }
             let done = match before {
-                Some(b) => std::fs::write(lock, b),
-                None => std::fs::remove_file(lock),
+                Some(b) => std::fs::write(&lock, b),
+                None => std::fs::remove_file(&lock),
             };
             if let Err(e) = done {
                 failed.push(format!("{}: {e}", lock.display()));
@@ -525,7 +539,7 @@ pub async fn bump(tx: Tx, a: BumpArgs) {
 // link
 // ======================================================================
 
-const LINK_MARK: &str = "# Written by hyperforge build link; `build unlink` removes it.";
+pub(super) const LINK_MARK: &str = "# Written by hyperforge build link; `build unlink` removes it.";
 const LOCK_CLEAN: &str = "# Cargo.lock was clean at link.";
 
 /// Add a line to a checkout's own `info/exclude`, so nothing tracked changes.
@@ -642,6 +656,7 @@ pub struct PublishArgs {
     pub exclude: Vec<String>,
     pub closure: bool,
     pub execute: bool,
+    pub sync_patches: bool,
     pub token: Option<String>,
     /// What the secret store holds at `hackage/token`.
     pub hackage_secret: Option<String>,
@@ -662,16 +677,37 @@ struct Group {
     ws_root: PathBuf,
     crates: Vec<usize>, // to publish (skips left out)
     custom: Option<chain::PublishStep>,
+    crates_io: bool,
+}
+
+pub fn publish_plan(tx: &Tx, repos: &[(String, PathBuf)], include: &[String], exclude: &[String], closure: bool) {
+    match sync::select(tx, repos, include, exclude, closure, true) {
+        Ok((chain, sel, plan)) => sync::inventory(tx, &chain, &sel, &plan),
+        Err(e) => err(tx, "validation", e),
+    }
 }
 
 pub async fn publish(tx: Tx, a: PublishArgs) {
-    let Some((chain, sel)) = discover_selected(&tx, &a.repos, &a.include, &a.exclude, a.closure) else { return };
-    if let Err(e) = chain::validate_release(&chain, &a.include, &sel) {
-        return err(&tx, "validation", e);
-    }
-    let order = match chain::order(&chain, &sel) {
+    let (chain, sel, mut plan) = if a.sync_patches {
+        match sync::select(&tx, &a.repos, &a.include, &a.exclude, a.closure, false) {
+            Ok(selection) => selection,
+            Err(e) => return err(&tx, "validation", e),
+        }
+    } else {
+        let Some(pair) = discover_selected(&tx, &a.repos, &a.include, &a.exclude, a.closure) else { return };
+        if let Err(e) = chain::validate_release(&pair.0, &a.include, &pair.1) {
+            return err(&tx, "validation", e);
+        }
+        (pair.0, pair.1, Plan::default())
+    };
+    let order = if a.sync_patches { chain::patch_order } else { chain::order };
+    let order = match order(&chain, &sel) {
         Ok(o) => o,
         Err(e) => return err(&tx, "cycle", e),
+    };
+    let mut edits = match sync::preview(&tx, &chain, &sel, &plan) {
+        Ok(edits) => edits,
+        Err(e) => return err(&tx, "validation", e),
     };
     // The plan: a version its registry holds is skipped.
     let registry = Registries::from_env();
@@ -691,17 +727,23 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
             ws_root: first.ws_root.clone(),
             crates: Vec::new(),
             custom: None,
+            crates_io: a.sync_patches,
         };
         for &i in g {
             let c = &chain.crates[i];
             position += 1;
-            let (action, reason) = match registry.published(c).await {
-                Ok(p) if p.iter().any(|v| v.version == c.version) => {
+            let visible = if a.sync_patches {
+                sync::visible(&registry.crates, c).await
+            } else {
+                registry.published(c).await.map(|p| p.iter().any(|v| v.version == c.version))
+            };
+            let (action, reason) = match visible {
+                Ok(true) => {
                     skipped += 1;
                     held.push(i);
                     ("skip", Some(format!("{} holds {} {}", c.kind.registry(), c.name, c.version)))
                 }
-                Ok(_) => {
+                Ok(false) => {
                     group.crates.push(i);
                     ("publish", None)
                 }
@@ -743,15 +785,28 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         groups.push(group);
     }
     let planned = u32::try_from(groups.iter().map(|g| g.crates.len()).sum::<usize>()).unwrap_or(u32::MAX);
+    if a.execute && a.sync_patches && groups.iter().any(|g| g.custom.is_none())
+        && registry.crates.index.trim_end_matches('/') != Registry::CRATES_IO
+    {
+        return err(&tx, "registry_mismatch", "Native synchronized publication requires the crates.io index. An index override cannot authorize an upload to crates.io.");
+    }
+    if let Err(e) = plan.check_clean(&chain, &held, |f| a.execute && sync::needed(&chain, f, &groups)) {
+        return err(&tx, "dirty", e);
+    }
     if groups.is_empty() {
-        note(&tx, "every selected package's version is on its registry already — bump first");
+        if a.sync_patches && a.execute {
+            if let Err(e) = sync::apply(&tx, &chain, &mut plan, &held, &groups) {
+                return err(&tx, "sync_failed", e);
+            }
+        }
+        note(&tx, "every selected package's version is on its registry already");
         return send(&tx, summary(a.execute, planned, skipped, 0, vec![], vec![], vec![]));
     }
     // HYPERFORGE-62 (5): a package goes up after what it needs. A workspace
     // package it depends on that this run does not publish must be on its
     // registry already, at a version the requirement takes.
     let context = if a.context.is_empty() { None } else { Some(chain::discover(&a.context)) };
-    match missing_dependencies(&chain, context.as_ref().unwrap_or(&chain), &groups, &registry).await {
+    match missing_dependencies(&chain, context.as_ref().unwrap_or(&chain), &groups, &registry, &plan).await {
         Ok(missing) if !missing.is_empty() => {
             let names: Vec<&str> = groups.iter().flat_map(|g| &g.crates).map(|&i| chain.crates[i].name.as_str()).collect();
             let how = a.workspace.as_deref().map_or_else(
@@ -786,16 +841,19 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         }
     }
     // The lockfiles as they are now: the dry runs leave them so.
-    let locks = LockSnapshot::take(
+    let mut locks = match LockSnapshot::take(
         groups.iter().filter(|g| g.kind == PackageKind::Cargo).map(|g| g.ws_root.as_path()),
-    );
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(e) => return err(&tx, "io", e),
+    };
     // An execute publishes commits, never a working tree.
     if a.execute {
         let mut refused = Vec::new();
         for g in &groups {
             for &i in &g.crates {
                 let c = &chain.crates[i];
-                match blockers(c, g.custom.is_some()).await {
+                match blockers(c, g.custom.is_some(), &plan).await {
                     Ok(d) if !d.is_empty() => refused.push(format!("{} ({}): {}", c.name, c.repo, d.join(", "))),
                     Ok(_) => {}
                     Err(e) => refused.push(format!("{}: {e}", c.name)),
@@ -819,6 +877,18 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         .collect();
     let mut verified = 0u32;
     let mut failed: Vec<String> = Vec::new();
+    // Other consumers never need a temporary, unconfirmed version.
+    edits.retain(|e| sync::needed(&chain, &plan.files[e.index], &groups));
+    // A held path dependency's own requirements can also be stale. Cargo
+    // still resolves its checkout while preparing the pending upload.
+    match plan.edits(held.iter().map(|&i| &chain.crates[i])) {
+        Ok(prior) => edits.extend(prior.into_iter().filter(|e| !sync::needed(&chain, &plan.files[e.index], &groups))),
+        Err(e) => return err(&tx, "validation", e),
+    }
+    let mut rehearsal = match plan.stage(&edits) {
+        Ok(r) => r,
+        Err(e) => return err(&tx, "io", e),
+    };
     for g in &groups {
         // HYPERFORGE-62 (4): every other group's crates, those of this
         // group's own cargo workspace too (an earlier group of it is not on
@@ -865,6 +935,10 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
     }
     let all_names: Vec<String> = to_publish.iter().map(|(n, ..)| n.clone()).collect();
     let unrestored = locks.restore();
+    if let Err(e) = rehearsal.restore().and_then(|()| plan.check()) {
+        err(&tx, "sync_failed", format!("nothing published, check manifests after rehearsal: {e}"));
+        return send(&tx, summary(a.execute, planned, skipped, verified, vec![], vec![], all_names));
+    }
     if !unrestored.is_empty() {
         err(&tx, "io", format!("a lockfile the dry run moved was not put back: {}", unrestored.join("; ")));
         return send(&tx, summary(a.execute, planned, skipped, verified, vec![], vec![], all_names));
@@ -907,7 +981,16 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         note(&tx, "no Hackage token (HACKAGE_TOKEN, secrets://hackage/token, password-command) — cabal uses its own credentials");
     }
     let mut published: Vec<String> = Vec::new();
-    for g in &groups {
+    if let Err(e) = sync::apply(&tx, &chain, &mut plan, &held, &groups) {
+        err(&tx, "sync_failed", e);
+        return send(&tx, summary(true, planned, skipped, verified, published, vec![], all_names));
+    }
+    for (gi, g) in groups.iter().enumerate() {
+        if let Err(e) = plan.check() {
+            err(&tx, "sync_failed", e);
+            let rest = all_names[published.len()..].to_vec();
+            return send(&tx, summary(true, planned, skipped, verified, published, vec![], rest));
+        }
         let token = match g.kind {
             PackageKind::Cargo => a.token.as_deref(),
             PackageKind::Cabal => hackage_token.as_deref(),
@@ -924,11 +1007,18 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         }
         for &i in &g.crates {
             let c = &chain.crates[i];
-            let on_registry = registry
-                .published(c)
-                .await
-                .is_ok_and(|p| p.iter().any(|v| v.version == c.version));
-            if !on_registry {
+            if a.sync_patches {
+                if let Err(e) = sync::confirm(&registry.crates, c).await {
+                    err(&tx, "registry_unconfirmed", format!(
+                        "{} {} upload returned success but is unconfirmed: {e}. Stopped before dependent uploads. Recheck the registry before retrying.", c.name, c.version
+                    ));
+                    let not_published = all_names[published.len() + 1..].to_vec();
+                    return send(&tx, BuildEvent::PublishSummary {
+                        execute: true, planned, skipped, verified, published, failed: vec![],
+                        unconfirmed: vec![c.name.clone()], not_published,
+                    });
+                }
+            } else if !registry.published(c).await.is_ok_and(|p| p.iter().any(|v| v.version == c.version)) {
                 note(&tx, format!("{} {}: not in the index yet", c.name, c.version));
             }
             published.push(c.name.clone());
@@ -938,6 +1028,11 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
                 Ok(_) => send(&tx, BuildEvent::CrateTagged { name: c.name.clone(), repo: c.repo.clone(), tag }),
                 Err(e) => note(&tx, format!("{}: tag {tag} not made: {e}", c.name)),
             }
+        }
+        if let Err(e) = sync::apply(&tx, &chain, &mut plan, &g.crates, &groups[gi + 1..]) {
+            err(&tx, "sync_failed", e);
+            let rest = all_names[published.len()..].to_vec();
+            return send(&tx, summary(true, planned, skipped, verified, published, vec![], rest));
         }
     }
     send(&tx, summary(true, planned, skipped, verified, published, vec![], vec![]));
@@ -965,7 +1060,7 @@ const fn summary(
     failed: Vec<String>,
     not_published: Vec<String>,
 ) -> BuildEvent {
-    BuildEvent::PublishSummary { execute, planned, skipped, verified, published, failed, not_published }
+    BuildEvent::PublishSummary { execute, planned, skipped, verified, published, failed, unconfirmed: vec![], not_published }
 }
 
 /// Where a Cabal package's dry run leaves its sdist, and its publish takes it.
@@ -981,6 +1076,7 @@ async fn missing_dependencies(
     context: &Chain,
     groups: &[Group],
     registry: &Registries,
+    plan: &Plan,
 ) -> Result<Vec<String>, String> {
     let in_run: Vec<(PackageKind, &str)> = groups
         .iter()
@@ -992,7 +1088,7 @@ async fn missing_dependencies(
     for &i in groups.iter().flat_map(|g| &g.crates) {
         let c = &chain.crates[i];
         for d in &c.deps {
-            if d.kind == chain::DepKind::Dev || d.package == c.name {
+            if d.kind == chain::DepKind::Dev || d.package == c.name || plan.covers(c, d) {
                 continue;
             }
             // A cargo dependency with no version cannot be published at all;
@@ -1002,12 +1098,16 @@ async fn missing_dependencies(
             }
             let wanted = (c.kind, d.package.as_str());
             let Some(dep) = context.crates.iter().find(|x| (x.kind, x.name.as_str()) == wanted) else { continue };
-            if !dep.publish || in_run.contains(&(dep.kind, dep.name.as_str())) {
+            if (!dep.publish && !plan.active()) || in_run.contains(&(dep.kind, dep.name.as_str())) {
                 continue;
             }
             let key = (dep.name.clone(), dep.kind == PackageKind::Cabal);
             if !held.contains_key(&key) {
-                let p = registry.published(dep).await.map_err(|e| format!("{}: {e}", dep.name))?;
+                let p = if plan.active() {
+                    registry.crates.checked_versions(&dep.name).await
+                } else {
+                    registry.published(dep).await
+                }.map_err(|e| format!("{}: {e}", dep.name))?;
                 held.insert(key.clone(), p);
             }
             let published = &held[&key];
@@ -1108,6 +1208,9 @@ async fn run_group(
     } else {
         let mut c = tokio::process::Command::new("cargo");
         c.arg("publish").current_dir(&g.ws_root);
+        if g.crates_io {
+            c.args(["--registry", "crates-io"]);
+        }
         if !execute {
             c.args(["--dry-run", "--allow-dirty"]);
         }
@@ -1118,7 +1221,8 @@ async fn run_group(
             c.arg("--config").arg(p);
         }
         let shown = format!(
-            "cargo publish{} {}{}",
+            "cargo publish{}{} {}{}",
+            if g.crates_io { " --registry crates-io" } else { "" },
             if execute { "" } else { " --dry-run --allow-dirty" },
             names.iter().map(|n| format!("-p {n}")).collect::<Vec<_>>().join(" "),
             patch_file.map(|p| format!(" --config {}", p.display())).unwrap_or_default()

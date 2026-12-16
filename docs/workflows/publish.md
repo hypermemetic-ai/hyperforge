@@ -14,6 +14,66 @@ It takes what the included packages need first (`--closure false`: only them), s
 
 Logs: `~/.local/state/hyperforge/publish/<time>/`.
 
+### Order a Cargo release and keep local paths
+
+Select a final consumer. Hyperforge finds the prerequisites in the named
+workspace and visits each one before its consumers. For example, if
+`dashboard` uses `widgets` and `widgets` uses `runtime`, the order is
+`runtime`, `widgets`, `dashboard`. There is no list of steps to maintain.
+
+| Command | Effect |
+| --- | --- |
+| `hf build publish_plan --name studio` | Inventory every Cargo package offline. Show positions, private packages, local blockers and conditional version edits. |
+| `hf build publish_plan --name studio --include dashboard` | Limit the inventory to the consumer and its dependencies. |
+| `hf build publish --name studio --include dashboard --sync-patches true` | Check the index, skip versions it holds and rehearse every remaining upload. Restore the rehearsed manifests and lockfiles. |
+| `hf build publish --name studio --include dashboard --sync-patches true --execute true` | Rehearse first, then publish, confirm and update local references one package at a time. |
+
+The offline plan reads local manifests. A `candidate` can still need a
+version, a license, credentials or a registry check. A `private` entry stays
+out of publication. A `blocked` entry includes the local reason. An offline
+edit is conditional on the target being released. Use `--exclude` to omit
+packages or `--closure false` to select only the named packages. A required
+path-only dependency needs a publishable target in the release.
+
+For example, once crates.io confirms `runtime` at `1.2.3`, a consumer can
+still work against its checkout.
+
+```toml
+[dependencies]
+rt = { package = "runtime", path = "../runtime", version = "=1.2.3" }
+```
+
+Hyperforge follows renamed, build, development and target-specific
+dependencies, and updates inherited versions in `[workspace.dependencies]`.
+Selected local development dependencies also count when computing the
+order. A cycle stops the release. The package and checkout must both match.
+The same rule covers workspace `[patch.crates-io]` entries and configurations
+created by `build link`. When multiple registry versions share a package name,
+only requirements compatible with the patched version move. Other registries,
+Git dependencies and hand-written Cargo configuration files stay unchanged.
+
+Synchronization is opt-in for crates.io workspaces. It uses the versions in
+the source manifests. It does not bump packages or change publication settings.
+Native uploads explicitly target crates.io and refuse an overridden index.
+Custom steps must honor `HF_PUBLISH_CRATES` for one package at a time, including
+workspace peers, and publish to the registry being checked.
+
+The rehearsal temporarily supplies proposed versions so Cargo can package
+path-only dependencies. Execution keeps a change only after the index shows
+the exact version as available and not yanked. Hyperforge commits just the
+changed manifests required by pending uploads, leaves other consumer edits
+local, and creates local release tags. It never pushes these changes.
+Unrelated staged files stay staged. Resolve uncommitted edits in affected
+manifests before execution.
+
+If an upload fails or its version stays unconfirmed, later packages stop.
+The summary separates `unconfirmed` uploads from `not_published` packages.
+An unconfirmed upload may still become visible. Check the index before
+retrying the same command. Confirmed versions are skipped on retry and can
+repair missing local pins without uploading again. Each `requirement_bumped`
+event identifies the manifest and old and new requirements. Only events
+with `dry_run = false` report a persistent edit.
+
 ### Independent Cargo roots in one checkout
 
 By default the chain reads the root package and its Cargo workspace members.

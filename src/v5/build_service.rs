@@ -212,7 +212,7 @@ pub enum BuildEvent {
         name: String,
         version: String,
         repo: String,
-        /// `publish` | `skip`
+        /// `publish` | `skip`, or `candidate` | `private` | `blocked` in an offline plan.
         action: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
@@ -238,6 +238,9 @@ pub enum BuildEvent {
         verified: u32,
         published: Vec<String>,
         failed: Vec<String>,
+        /// The upload returned success but registry visibility is uncertain.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unconfirmed: Vec<String>,
         not_published: Vec<String>,
     },
 
@@ -843,6 +846,33 @@ impl BuildService {
         }.boxed()
     }
 
+    /// Offline Cargo dependency order and conditional local version edits.
+    #[plexus_macros::method(params(
+        name = "Workspace name",
+        include = "Cargo packages to inspect, including private packages (globs, default all)",
+        exclude = "Packages to leave out (globs)",
+        closure = "Include dependencies in the workspace (default true)"
+    ))]
+    pub async fn publish_plan(
+        &self,
+        name: String,
+        include: Option<Vec<String>>,
+        exclude: Option<Vec<String>>,
+        closure: Option<bool>,
+    ) -> impl Stream<Item = BuildEvent> + Send + 'static {
+        use futures::StreamExt as _;
+        let repos = match chain_repos(&self.config_dir, &name) {
+            Ok(r) => r,
+            Err(e) => return futures::stream::once(async move { err("not_found", e) }).boxed(),
+        };
+        from_task(move |tx| async move {
+            crate::v5::build::chain_ops::publish_plan(
+                &tx, &repos, &include.unwrap_or_else(|| vec!["*".into()]),
+                &exclude.unwrap_or_default(), closure.unwrap_or(true),
+            );
+        }).boxed()
+    }
+
     #[plexus_macros::method(params(
         org = "Org name (one repo, as before; leave out to publish a crate chain)",
         name = "Repo name, or without org the workspace name",
@@ -850,7 +880,8 @@ impl BuildService {
         include = "Packages to publish (globs on crate and Cabal package names; a Cabal package's repo name serves too); with closure, every chain package they need comes first",
         exclude = "Packages to leave out (globs)",
         closure = "Publish what the included packages need too, in dependency order (default true)",
-        execute = "Publish for real; without it every group's dry run runs and nothing is published (default false). Applies to a chain and to one repo on every channel"
+        execute = "Publish for real; without it every group's dry run runs and nothing is published (default false). Applies to a chain and to one repo on every channel",
+        sync_patches = "Cargo workspace only. Rehearse exact local versions. On execute, confirm each version on crates.io before updating local paths and committing manifests in repos awaiting upload (default false)"
     ))]
     #[allow(clippy::too_many_arguments)]
     pub async fn publish(
@@ -862,17 +893,25 @@ impl BuildService {
         exclude: Option<Vec<String>>,
         closure: Option<bool>,
         execute: Option<bool>,
+        sync_patches: Option<bool>,
     ) -> impl Stream<Item = BuildEvent> + Send + 'static {
         use futures::StreamExt as _;
         let config_dir = self.config_dir.clone();
+        let sync_patches = sync_patches.unwrap_or(false);
+        if sync_patches && (org.is_some() || channel.as_deref().is_some_and(|ch| ch != "crates.io")) {
+            return futures::stream::once(async {
+                err("validation", "sync_patches requires a crates.io workspace release without org")
+            }).boxed();
+        }
         let chain_args = |repos, include, exclude, closure: bool, execute: bool, context, workspace| {
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ").to_string();
             crate::v5::build::chain_ops::PublishArgs {
                 repos,
                 include,
                 exclude,
                 closure,
                 execute,
+                sync_patches,
                 context,
                 workspace,
                 token: if execute { resolve_store_secret(&config_dir, "secrets://cargo/token") } else { None },
@@ -1094,7 +1133,7 @@ impl BuildService {
             // Publish is the publish road's, and only it says published.
             if let Some(ch) = channel {
                 let mut published =
-                    Box::pin(service.publish(Some(org), name, Some(ch), None, None, Some(false), Some(true)).await);
+                    Box::pin(service.publish(Some(org), name, Some(ch), None, None, Some(false), Some(true), None).await);
                 while let Some(ev) = published.next().await {
                     yield ev;
                 }
