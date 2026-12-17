@@ -84,9 +84,12 @@ also recognizes these tools in `~/.local/opt/wasm-llvm/bin`.
 
 ```bash
 rustup target add wasm32-unknown-unknown
-hf ci add --path "$(pwd -P)"
-hf ci wasm-compat start
-hf ci wasm-compat log --run 1 --stage inventory   # use the returned run number
+axon -P 44104 hyperforge ci add --path "$(pwd -P)"
+axon -P 44104 hyperforge ci 'pipeline[name=wasm-compat]' start
+
+# Replace 2 with the run number returned by start
+axon -j -P 44104 hyperforge ci 'pipeline[name=wasm-compat]' get --run 2
+axon -P 44104 hyperforge ci 'pipeline[name=wasm-compat]' log --run 2 --stage inventory
 
 # To check one workspace outside CI
 python3 scripts/wasm_compat.py hypermemetic --timeout 300
