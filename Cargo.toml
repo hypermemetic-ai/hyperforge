@@ -10,16 +10,7 @@ license = "MIT"
 [workspace]
 members = [".", "driver", "vault"]
 # Unreviewed spike source with its own workspace: see its README.
-exclude = ["vault/spike", ".layers"]
-
-# The LSHIP-9 release is still private. scripts/prepare-layers.py verifies
-# and extracts just these archives. Drop this table at public cutover.
-[patch.crates-io]
-plexus-rpc = { path = ".layers/plexus-rpc-0.12.0-lship.2" }
-plexus-proto = { path = ".layers/plexus-proto-0.1.1-lship.1" }
-plexus-macros = { path = ".layers/plexus-macros-0.12.0-lship.2" }
-plexus-gen = { path = ".layers/plexus-gen-0.1.1-lship.2" }
-plexus-ir-json = { path = ".layers/plexus-ir-json-0.1.1-lship.2" }
+exclude = ["vault/spike"]
 
 [lib]
 name = "hyperforge"
@@ -40,8 +31,8 @@ path = "src/bin/hyperforge.rs"
 
 [dependencies]
 # Service framework integration
-plexus-rpc = "=0.12.0-lship.2"
-plexus-ir-json = "=0.1.1-lship.2"
+plexus-rpc = "=0.12.0-rc.1"
+plexus-ir-json = "=0.1.0-rc.1"
 plexus-auth-core = "0.2.2"
 # Shared v5 operation implementations and the Synapse compatibility endpoint.
 plexus-core = "0.7.0"

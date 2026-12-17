@@ -59,15 +59,12 @@ take `--dry-run true`. Read the plan first.
 
 ## Install and run
 
-This branch uses the five private Layers packages from the LSHIP-9 offline
-kit. Before the first Cargo command, use Python 3.12+ to verify their pinned
-checksums and prepare the local sources. The script also accepts
-`HYPERFORGE_LAYERS_REGISTRY` or looks for a sibling
-`LSHIP-9-review/offline/registry`. Repeating it checks the installed files.
-The temporary Cargo patches can be removed when the public versions ship.
+Cargo downloads the five Layers release candidates from crates.io and checks
+their hashes against `Cargo.lock`. The Synapse endpoint still uses the older
+Plexus libraries. The end-to-end check needs Python 3.11 or later, Git,
+Axon and Synapse. It starts a separate daemon with temporary state.
 
 ```bash
-python3 scripts/prepare-layers.py /path/to/LSHIP-9-review/offline/registry
 cargo build --locked --release --bin hyperforge
 # Optional end-to-end check with Axon, Synapse and disposable repos
 HF_BIN="${CARGO_TARGET_DIR:-target}/release/hyperforge" python3 scripts/layers_axon.py

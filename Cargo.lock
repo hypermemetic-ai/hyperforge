@@ -2726,7 +2726,9 @@ dependencies = [
 
 [[package]]
 name = "plexus-gen"
-version = "0.1.1-lship.2"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b3a07c4d1ec0fbd41af9d5d1e025e6f3e0e9a70a8a0e0abbf0eb7172815837b"
 dependencies = [
  "plexus-ir-json",
  "serde_json",
@@ -2734,7 +2736,9 @@ dependencies = [
 
 [[package]]
 name = "plexus-ir-json"
-version = "0.1.1-lship.2"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "166837cd9d56b6f074457ecf6174eac70a7ee58645a9cffe0a18b0946460d9db"
 dependencies = [
  "serde",
  "serde_json",
@@ -2757,7 +2761,9 @@ dependencies = [
 
 [[package]]
 name = "plexus-macros"
-version = "0.12.0-lship.2"
+version = "0.12.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a172119d4577ebbd65bccae11ef972b03309683974be413adfcb95de5685f0ab"
 dependencies = [
  "heck",
  "plexus-gen",
@@ -2770,7 +2776,9 @@ dependencies = [
 
 [[package]]
 name = "plexus-proto"
-version = "0.1.1-lship.1"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "072364945e9013b5fd9b6fbce6596d50d2536429b40d4eba550e3620c4a36c56"
 dependencies = [
  "bytes",
  "bytestring",
@@ -2780,11 +2788,13 @@ dependencies = [
 
 [[package]]
 name = "plexus-rpc"
-version = "0.12.0-lship.2"
+version = "0.12.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb4eb26cad624941009f163d7f3c6bc639f61063d17324b98ff23dab99c6c497"
 dependencies = [
  "bytes",
  "futures",
- "plexus-macros 0.12.0-lship.2",
+ "plexus-macros 0.12.0-rc.1",
  "plexus-proto",
  "serde",
  "serde_json",

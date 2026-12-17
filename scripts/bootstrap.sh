@@ -12,7 +12,6 @@
 #   HYPERFORGE_WORKSPACE   Target dir (default: ~/dev/controlflow/<org>)
 #   HYPERFORGE_SRC         Hyperforge checkout (defaults to this script's repo)
 #   HYPERFORGE_TRANSPORT   ssh|https (default: https)
-#   HYPERFORGE_LAYERS_REGISTRY  LSHIP-9 offline/registry directory
 #   AXON_BIN              Axon executable (defaults to axon on PATH)
 #   HYPERFORGE_PORT       Loopback port (default: 44104)
 #
@@ -47,7 +46,7 @@ die()  { printf '\033[1;31m[bootstrap] error:\033[0m %s\n' "$*" >&2; exit 1; }
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 AXON_BIN="${AXON_BIN:-axon}"
 if ! command -v "$AXON_BIN" >/dev/null; then
-  die "Set AXON_BIN to the Axon executable from the LSHIP-9 offline kit"
+  die "Set AXON_BIN to a Layers-compatible Axon executable"
 fi
 
 hyperforge_call() {
@@ -79,9 +78,6 @@ if [[ ! -x "$HYPERFORGE_BIN" ]]; then
     git clone https://github.com/hypermemetic/hyperforge.git "$HYPERFORGE_SRC"
   fi
   log "Building hyperforge (release, ~3 min)"
-  if [[ -f "$HYPERFORGE_SRC/scripts/prepare-layers.py" ]]; then
-    python3 "$HYPERFORGE_SRC/scripts/prepare-layers.py"
-  fi
   (cd "$HYPERFORGE_SRC" && cargo build --locked --release --bin hyperforge)
 fi
 
