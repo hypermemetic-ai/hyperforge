@@ -1,8 +1,7 @@
 //! hyperforge: the daemon binary.
 //!
-//! Listens on `--port` (default 44104), registers a Plexus
-//! `DynamicService` namespaced as `lforge-v5`, and serves
-//! `HyperforgeService` over WebSocket JSON-RPC.
+//! Serves one `HyperforgeService` to Layers and Synapse over the same
+//! loopback WebSocket on `--port` (default 44104).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,11 +15,16 @@ use hyperforge::v5::service::HyperforgeService;
 /// CLI arguments for the hyperforge daemon.
 #[derive(Parser, Debug)]
 #[command(name = "hyperforge")]
-#[command(about = "Hyperforge daemon — WebSocket JSON-RPC on --port")]
+#[command(about = "Hyperforge daemon — Plexus Layers and Synapse on --port")]
 struct Args {
     /// Port for the WebSocket server. Defaults to 44104 (CONTRACTS D1).
     #[arg(short, long, default_value = "44104")]
     port: u16,
+
+    /// Send the Layers hello immediately for clients that wait before opening
+    /// a call. Disables Synapse on this instance.
+    #[arg(long)]
+    layers_only: bool,
 
     /// Config directory. Defaults to `~/.config/hyperforge/`. Created if
     /// missing.
@@ -120,14 +124,14 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(1);
     }
 
-    // Build the activation tree.
-    let lforge = Arc::new(
-        DynamicService::new("lforge-v5")
-            .register(HyperforgeService::with_state_dir(config_dir.clone(), &state_dir)),
-    );
+    // Open the CI store only once. Both entry points share the same state.
+    let service = HyperforgeService::with_state_dir(config_dir.clone(), &state_dir);
+    let lforge = Arc::new(DynamicService::new("lforge-v5").register(service));
+    let layers = hyperforge::layers::hooks(lforge.clone(), args.layers_only).await?;
 
     tracing::info!(
         port = args.port,
+        layers_only = args.layers_only,
         config_dir = %config_dir.display(),
         state_dir = %state_dir.display(),
         "hyperforge-v5 starting"
@@ -140,6 +144,7 @@ async fn main() -> anyhow::Result<()> {
 
     let server = TransportServer::builder(lforge, rpc_converter)
         .with_websocket(args.port)
+        .with_hooks(layers)
         // HYPERFORGE-65: no page has business here — a browser applies no
         // same-origin rule to a WebSocket. An empty list would admit every
         // origin; this one matches none, while a client with no `Origin`

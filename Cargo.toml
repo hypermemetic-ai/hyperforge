@@ -31,6 +31,10 @@ path = "src/bin/hyperforge.rs"
 
 [dependencies]
 # Service framework integration
+plexus-rpc = "=0.12.0-rc.1"
+plexus-ir-json = "=0.1.0-rc.1"
+plexus-auth-core = "0.2.2"
+# Shared v5 operation implementations and the Synapse compatibility endpoint.
 plexus-core = "0.7.0"
 plexus-macros = "0.7.0"
 plexus-transport = "0.6.0"

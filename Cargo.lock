@@ -442,6 +442,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
+name = "bytestring"
+version = "1.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07acef387a61fe24ed2ee3924f1fe89ac9f4b862dfd72b110109133158d7f9f8"
+dependencies = [
+ "bytes",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1575,8 +1584,11 @@ dependencies = [
  "futures",
  "git2",
  "jsonrpsee",
+ "plexus-auth-core",
  "plexus-core",
- "plexus-macros",
+ "plexus-ir-json",
+ "plexus-macros 0.7.0",
+ "plexus-rpc",
  "plexus-transport",
  "reqwest",
  "schemars",
@@ -1609,7 +1621,7 @@ dependencies = [
  "jsonrpsee",
  "plexus-client",
  "plexus-core",
- "plexus-macros",
+ "plexus-macros 0.7.0",
  "plexus-transport",
  "schemars",
  "serde",
@@ -1641,7 +1653,7 @@ dependencies = [
  "plexus-auth-core",
  "plexus-client",
  "plexus-core",
- "plexus-macros",
+ "plexus-macros 0.7.0",
  "plexus-transport",
  "rand_core 0.6.4",
  "reqwest",
@@ -2698,7 +2710,7 @@ dependencies = [
  "pin-project-lite",
  "plexus-auth-core",
  "plexus-client",
- "plexus-macros",
+ "plexus-macros 0.7.0",
  "rmcp",
  "schemars",
  "serde",
@@ -2713,6 +2725,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "plexus-gen"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b3a07c4d1ec0fbd41af9d5d1e025e6f3e0e9a70a8a0e0abbf0eb7172815837b"
+dependencies = [
+ "plexus-ir-json",
+ "serde_json",
+]
+
+[[package]]
+name = "plexus-ir-json"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "166837cd9d56b6f074457ecf6174eac70a7ee58645a9cffe0a18b0946460d9db"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "plexus-macros"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2724,6 +2757,47 @@ dependencies = [
  "serde_json",
  "syn 2.0.117",
  "uuid",
+]
+
+[[package]]
+name = "plexus-macros"
+version = "0.12.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a172119d4577ebbd65bccae11ef972b03309683974be413adfcb95de5685f0ab"
+dependencies = [
+ "heck",
+ "plexus-gen",
+ "plexus-ir-json",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "plexus-proto"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "072364945e9013b5fd9b6fbce6596d50d2536429b40d4eba550e3620c4a36c56"
+dependencies = [
+ "bytes",
+ "bytestring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "plexus-rpc"
+version = "0.12.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb4eb26cad624941009f163d7f3c6bc639f61063d17324b98ff23dab99c6c497"
+dependencies = [
+ "bytes",
+ "futures",
+ "plexus-macros 0.12.0-rc.1",
+ "plexus-proto",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3547,6 +3621,7 @@ version = "1.0.149"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
 dependencies = [
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

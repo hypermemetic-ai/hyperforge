@@ -83,6 +83,39 @@ fn repo_with(text: &str) -> tempfile::TempDir {
 }
 
 #[tokio::test]
+async fn disconnect_after_acknowledgement_keeps_the_driver_running() {
+    use tokio::time::{sleep, timeout, Duration};
+
+    let config = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let repo = repo_with(PIPELINES);
+    let service = HyperforgeService::with_state_dir(config.path().to_path_buf(), state.path());
+    let added = call(&service, "ci.add", json!({ "path": repo.path() })).await;
+    assert_eq!(added[0]["type"], "repo_added");
+
+    for (method, params, acknowledgement, name) in [
+        ("ci.app.start", json!({}), "run_started", "build"),
+        ("ci.app.trigger", json!({"run": 1, "stage": "deploy"}), "triggered", "deploy"),
+    ] {
+        let mut events = service.call(method, params, None, None).await.unwrap();
+        let Some(PlexusStreamItem::Data { content, .. }) = events.next().await else {
+            panic!("missing {acknowledgement}");
+        };
+        assert_eq!(content.into_value()["type"], acknowledgement);
+        drop(events);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let run = call(&service, "ci.app.get", json!({"run": 1})).await;
+                if stage(&run[0]["run"], name)["state"] == "succeeded" {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap_or_else(|_| panic!("{name} stalled after {acknowledgement}"));
+    }
+}
+
+#[tokio::test]
 async fn pipelines_through_the_activation() {
     let config = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();

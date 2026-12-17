@@ -28,6 +28,20 @@ hf ci menger-app log --run 7 --stage build
 hf ci menger-app cancel --run 7 --stage deploy-local
 ```
 
+Axon selects the same registered pipeline by name. Quote the brackets so
+the shell passes the address unchanged.
+
+```bash
+axon -P 44104 hyperforge ci pipelines
+axon -P 44104 hyperforge ci 'pipeline[name=menger-app]' describe
+axon -P 44104 hyperforge ci 'pipeline[name=menger-app]' runs --limit 5
+```
+
+After `start` or `trigger` acknowledges a run, disconnecting ends the
+subscription. Use `cancel` to stop the stage. If a stage fails, Axon prints
+the run events and returns a failing exit status for `start` or `trigger`.
+Reading the run with `get` or `watch` still succeeds.
+
 A non-zero exit, a missing output or a timeout fails the stage. Runs and logs live in `~/.local/state/hyperforge/ci/`; a stage running when hyperforge restarts is marked failed.
 
 A shell command in every member, outside any pipeline: `hf build foreach --name hypermemetic --cmd 'cargo check'`.

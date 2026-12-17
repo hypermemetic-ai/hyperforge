@@ -31,17 +31,29 @@ pub struct ExecResult {
 /// regardless of exit status; only true io errors (missing sh, cwd
 /// unreadable, etc.) raise `ExecError`.
 pub fn run_shell(cwd: &Path, cmd: &str) -> Result<ExecResult, ExecError> {
-    let out = Command::new("sh")
+    run_shell_env(cwd, cmd, &[])
+}
+
+/// Keep other calls and cancellation on the same connection responsive.
+pub(crate) async fn run_shell_async(cwd: &Path, cmd: &str) -> Result<ExecResult, ExecError> {
+    let out = tokio::process::Command::new("sh")
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
         .current_dir(cwd)
         .arg("-c")
         .arg(cmd)
         .output()
+        .await
         .map_err(|e| ExecError::Io(e.to_string()))?;
-    Ok(ExecResult {
+    Ok(captured(&out))
+}
+
+fn captured(out: &std::process::Output) -> ExecResult {
+    ExecResult {
         exit_code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    }
 }
 
 /// HYPERFORGE-23: [`run_shell`] with variables set in the child's
@@ -54,11 +66,7 @@ pub fn run_shell_env(cwd: &Path, cmd: &str, envs: &[(&str, String)]) -> Result<E
         c.env(k, v);
     }
     let out = c.output().map_err(|e| ExecError::Io(e.to_string()))?;
-    Ok(ExecResult {
-        exit_code: out.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    Ok(captured(&out))
 }
 
 /// The npmrc line that makes npm read `NPM_TOKEN`; npm ignores that variable

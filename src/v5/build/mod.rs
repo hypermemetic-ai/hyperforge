@@ -15,3 +15,4 @@ pub mod dist;
 pub mod cabal;
 pub mod chain;
 pub mod chain_ops;
+mod patches;

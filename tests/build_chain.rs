@@ -142,6 +142,56 @@ fn fixture(root: &Path, app_step: &str) -> (PathBuf, PathBuf) {
 const APP_STEP: &str = "[publish]\ncrates = [\"hf23t-api\", \"hf23t-app\"]\ndry_run = \"echo \\\"$HF_PUBLISH_MODE $HF_PUBLISH_CRATES\\\" > ../app-step.out; if [ -n \\\"$HF_CARGO_CONFIG\\\" ]; then cat \\\"$HF_CARGO_CONFIG\\\" >> ../app-step.out; fi\"\nexecute = \"echo \\\"$HF_PUBLISH_MODE $HF_PUBLISH_CRATES token=${CARGO_REGISTRY_TOKEN:+set}\\\" >> ../app-step.out\"\n";
 
 #[tokio::test]
+async fn nested_roots_are_checked_before_planning_a_release() {
+    let t = tempfile::tempdir().unwrap();
+    registry();
+    let ws = t.path().join("ws");
+    let dir = ws.join("one");
+    let config = t.path().join("config");
+    write(&config.join("workspaces/nested.yaml"), &format!("name: nested\npath: {}\nrepos:\n- o/one\n", ws.display()));
+    // The only dry-run command is a local no-op. No Cargo invocation or token.
+    write(&dir.join(".hyperforge/config.toml"), "[publish]\ndry_run='true'\nexecute='false'");
+    write(&dir.join("client/Cargo.toml"), r"
+        [package]
+        name = 'nested-client'
+        version = '1.0.0'
+        [dependencies]
+        nested-base = { path='../base', version='1' }
+    ");
+    for path in ["base", "duplicate"] {
+        write(&dir.join(path).join("Cargo.toml"), "[package]\nname='nested-base'\nversion='1.0.0'");
+    }
+    let roots = dir.join(".hyperforge/chain.toml");
+    let service = HyperforgeService::with_state_dir(config, &t.path().join("state"));
+    let params = json!({"name":"nested", "include":["nested-client"]});
+    for (entries, message) in [
+        ("['client']", "nested-client needs nested-base"),
+        ("['client', 'base', 'duplicate']", "ambiguous crate nested-base"),
+        ("['client', 'base', 'base']", "discovered twice"),
+    ] {
+        write(&roots, &format!("cargo_roots = {entries}"));
+        let ev = call(&service, "build.publish", params.clone()).await;
+        assert!(of_type(&ev, "publish_planned").is_empty(), "{ev:#?}");
+        assert!(of_type(&ev, "publish_group").is_empty(), "{ev:#?}");
+        let error = of_type(&ev, "error")[0];
+        assert_eq!(error["code"], "validation", "{ev:#?}");
+        assert!(error["message"].as_str().unwrap().contains(message), "{ev:#?}");
+    }
+    let ev = call(&service, "build.check_manifests", json!({"name":"nested"})).await;
+    assert_eq!(of_type(&ev, "error")[0]["code"], "manifest_parse_error", "{ev:#?}");
+    assert_eq!(of_type(&ev, "validate_failed")[0]["failed"], 1, "{ev:#?}");
+    write(&roots, "cargo_roots = ['client', 'base']");
+    let ev = call(&service, "build.publish", params).await;
+    assert!(of_type(&ev, "error").is_empty(), "{ev:#?}");
+    let plan = of_type(&ev, "publish_planned");
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0]["name"], "nested-base");
+    assert_eq!(plan[1]["name"], "nested-client");
+    assert_ne!(plan[0]["group"], plan[1]["group"]);
+    assert_eq!(of_type(&ev, "publish_summary")[0]["verified"], 2);
+}
+
+#[tokio::test]
 async fn package_diff_reads_the_registry_and_the_published_source() {
     let t = tempfile::tempdir().unwrap();
     let (_ws, config) = fixture(t.path(), APP_STEP);

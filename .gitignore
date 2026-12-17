@@ -1,5 +1,6 @@
 # Rust build artifacts
 /target/
+/.layers/
 
 # Hyperforge local config (per-repo, not committed)
 /.hyperforge/*

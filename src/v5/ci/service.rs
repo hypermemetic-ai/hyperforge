@@ -395,15 +395,17 @@ impl PipelineService {
                     return;
                 }
             };
+            // A caller can stop reading immediately after the acknowledgement.
+            // Give the driver ownership before yielding the first event.
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            store.enter(&name, rec.run);
+            tokio::spawn(runner::drive(store.clone(), decl, rec.run, None, by, Some(tx)));
             yield CiEvent::RunStarted {
                 pipeline: name.clone(),
                 run: rec.run,
                 started_by: rec.started_by.clone(),
                 started_at: rec.started_at.clone(),
             };
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            store.enter(&name, rec.run);
-            tokio::spawn(runner::drive(store.clone(), decl, rec.run, None, by, Some(tx)));
             while let Some(ev) = rx.recv().await {
                 yield ev;
             }
@@ -445,11 +447,12 @@ impl PipelineService {
                         return;
                     }
                 };
-            yield CiEvent::Triggered { pipeline: name.clone(), run, stage: stage.clone(), attempt };
+            let triggered = CiEvent::Triggered { pipeline: name.clone(), run, stage: stage.clone(), attempt };
             let (tx, mut rx) = mpsc::unbounded_channel();
             store.enter(&name, run);
             let begun = Begun { stage, attempt, cancel, needed };
             tokio::spawn(runner::drive(store.clone(), decl, run, Some(begun), by, Some(tx)));
+            yield triggered;
             while let Some(ev) = rx.recv().await {
                 yield ev;
             }
