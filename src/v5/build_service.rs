@@ -217,7 +217,12 @@ pub enum BuildEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// `publish`: a group's dry run or publish — `started`, then `ok` / `failed`.
+    /// The latest workspace publish, also sent when an upload has to wait.
+    PublishProgress {
+        #[serde(flatten)]
+        progress: crate::v5::build::chain_ops::progress::Progress,
+    },
+    /// A group's dry run or upload: `started`, then `ok`, `rate_limited` or `failed`.
     PublishGroup {
         group: u32,
         repo: String,
@@ -873,6 +878,29 @@ impl BuildService {
         }).boxed()
     }
 
+    /// Inspect a workspace release from a new connection, including its retry time in UTC.
+    #[plexus_macros::method(params(name = "Workspace name"))]
+    pub async fn publish_status(&self, name: String) -> impl Stream<Item = BuildEvent> + Send + 'static {
+        let root = self.state_dir.join("publish");
+        futures::stream::once(async move {
+            crate::v5::build::chain_ops::progress::inspect(&root, &name, None)
+                .unwrap_or_else(|e| err("publish_status", e))
+        })
+    }
+
+    /// Request a stop between uploads. An upload already in flight finishes its confirmation and pin updates.
+    #[plexus_macros::method(params(
+        name = "Workspace name",
+        run = "Active run id from build publish_status"
+    ))]
+    pub async fn publish_stop(&self, name: String, run: String) -> impl Stream<Item = BuildEvent> + Send + 'static {
+        let root = self.state_dir.join("publish");
+        futures::stream::once(async move {
+            crate::v5::build::chain_ops::progress::inspect(&root, &name, Some(&run))
+                .unwrap_or_else(|e| err("publish_stop", e))
+        })
+    }
+
     #[plexus_macros::method(params(
         org = "Org name (one repo, as before; leave out to publish a crate chain)",
         name = "Repo name, or without org the workspace name",
@@ -881,7 +909,8 @@ impl BuildService {
         exclude = "Packages to leave out (globs)",
         closure = "Publish what the included packages need too, in dependency order (default true)",
         execute = "Publish for real; without it every group's dry run runs and nothing is published (default false). Applies to a chain and to one repo on every channel",
-        sync_patches = "Cargo workspace only. Rehearse exact local versions. On execute, confirm each version on crates.io before updating local paths and committing manifests in repos awaiting upload (default false)"
+        sync_patches = "Cargo workspace only. Rehearse exact local versions. On execute, confirm each version on crates.io before updating local paths and committing manifests in repos awaiting upload (default false)",
+        wait_for_rate_limit = "Wait for a crates.io retry deadline during native synchronized uploads (default true with sync_patches). Use build publish_status to inspect."
     ))]
     #[allow(clippy::too_many_arguments)]
     pub async fn publish(
@@ -894,10 +923,16 @@ impl BuildService {
         closure: Option<bool>,
         execute: Option<bool>,
         sync_patches: Option<bool>,
+        wait_for_rate_limit: Option<bool>,
     ) -> impl Stream<Item = BuildEvent> + Send + 'static {
         use futures::StreamExt as _;
         let config_dir = self.config_dir.clone();
         let sync_patches = sync_patches.unwrap_or(false);
+        if wait_for_rate_limit == Some(true) && !sync_patches {
+            return futures::stream::once(async {
+                err("validation", "wait_for_rate_limit requires sync_patches")
+            }).boxed();
+        }
         if sync_patches && (org.is_some() || channel.as_deref().is_some_and(|ch| ch != "crates.io")) {
             return futures::stream::once(async {
                 err("validation", "sync_patches requires a crates.io workspace release without org")
@@ -912,6 +947,7 @@ impl BuildService {
                 closure,
                 execute,
                 sync_patches,
+                wait_for_rate_limit: wait_for_rate_limit.unwrap_or(sync_patches),
                 context,
                 workspace,
                 token: if execute { resolve_store_secret(&config_dir, "secrets://cargo/token") } else { None },
@@ -1133,7 +1169,7 @@ impl BuildService {
             // Publish is the publish road's, and only it says published.
             if let Some(ch) = channel {
                 let mut published =
-                    Box::pin(service.publish(Some(org), name, Some(ch), None, None, Some(false), Some(true), None).await);
+                    Box::pin(service.publish(Some(org), name, Some(ch), None, None, Some(false), Some(true), None, None).await);
                 while let Some(ev) = published.next().await {
                     yield ev;
                 }

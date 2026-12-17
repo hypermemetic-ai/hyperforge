@@ -21,6 +21,9 @@ use crate::v5::build::hackage::HackageClient;
 use crate::v5::build_service::BuildEvent;
 
 use super::patches::Plan;
+pub mod progress;
+use progress::{Run, Stage};
+mod rate;
 mod sync;
 
 type Tx = UnboundedSender<BuildEvent>;
@@ -657,6 +660,7 @@ pub struct PublishArgs {
     pub closure: bool,
     pub execute: bool,
     pub sync_patches: bool,
+    pub wait_for_rate_limit: bool,
     pub token: Option<String>,
     /// What the secret store holds at `hackage/token`.
     pub hackage_secret: Option<String>,
@@ -678,6 +682,7 @@ struct Group {
     crates: Vec<usize>, // to publish (skips left out)
     custom: Option<chain::PublishStep>,
     crates_io: bool,
+    bucket: Option<rate::Bucket>,
 }
 
 pub fn publish_plan(tx: &Tx, repos: &[(String, PathBuf)], include: &[String], exclude: &[String], closure: bool) {
@@ -688,26 +693,30 @@ pub fn publish_plan(tx: &Tx, repos: &[(String, PathBuf)], include: &[String], ex
 }
 
 pub async fn publish(tx: Tx, a: PublishArgs) {
+    let mut run = match Run::start(&a) {
+        Ok(run) => run,
+        Err((code, e)) => return err(&tx, code, e),
+    };
     let (chain, sel, mut plan) = if a.sync_patches {
         match sync::select(&tx, &a.repos, &a.include, &a.exclude, a.closure, false) {
             Ok(selection) => selection,
-            Err(e) => return err(&tx, "validation", e),
+            Err(e) => return run.fail(&tx, "validation", e),
         }
     } else {
         let Some(pair) = discover_selected(&tx, &a.repos, &a.include, &a.exclude, a.closure) else { return };
         if let Err(e) = chain::validate_release(&pair.0, &a.include, &pair.1) {
-            return err(&tx, "validation", e);
+            return run.fail(&tx, "validation", e);
         }
         (pair.0, pair.1, Plan::default())
     };
     let order = if a.sync_patches { chain::patch_order } else { chain::order };
     let order = match order(&chain, &sel) {
         Ok(o) => o,
-        Err(e) => return err(&tx, "cycle", e),
+        Err(e) => return run.fail(&tx, "cycle", e),
     };
     let mut edits = match sync::preview(&tx, &chain, &sel, &plan) {
         Ok(edits) => edits,
-        Err(e) => return err(&tx, "validation", e),
+        Err(e) => return run.fail(&tx, "validation", e),
     };
     // The plan: a version its registry holds is skipped.
     let registry = Registries::from_env();
@@ -728,12 +737,18 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
             crates: Vec::new(),
             custom: None,
             crates_io: a.sync_patches,
+            bucket: None,
         };
         for &i in g {
             let c = &chain.crates[i];
             position += 1;
             let visible = if a.sync_patches {
-                sync::visible(&registry.crates, c).await
+                sync::pending(&registry.crates, c).await.map(|pending| {
+                    if a.wait_for_rate_limit {
+                        group.bucket = pending;
+                    }
+                    pending.is_none()
+                })
             } else {
                 registry.published(c).await.map(|p| p.iter().any(|v| v.version == c.version))
             };
@@ -747,7 +762,7 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
                     group.crates.push(i);
                     ("publish", None)
                 }
-                Err(e) => return err(&tx, "registry", format!("{}: {e}", c.name)),
+                Err(e) => return run.fail(&tx, "registry", format!("{}: {e}", c.name)),
             };
             send(&tx, BuildEvent::PublishPlanned {
                 position,
@@ -772,35 +787,44 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
                 let covered = |n: &str| step.crates.is_empty() || step.crates.iter().any(|c| c == n);
                 if names.iter().all(|n| covered(n)) {
                     group.custom = Some(step);
+                    group.bucket = None;
                 } else if names.iter().any(|n| covered(n)) {
-                    return err(&tx, "validation", format!(
+                    return run.fail(&tx, "validation", format!(
                         "{}: [publish] covers some of {} but not all; list them all in its crates, or none",
                         group.repo, names.join(", ")
                     ));
                 }
             }
             Ok(None) => {}
-            Err(e) => return err(&tx, "config", e),
+            Err(e) => return run.fail(&tx, "config", e),
         }
         groups.push(group);
     }
     let planned = u32::try_from(groups.iter().map(|g| g.crates.len()).sum::<usize>()).unwrap_or(u32::MAX);
+    run.status.planned = planned;
+    run.status.skipped = skipped;
     if a.execute && a.sync_patches && groups.iter().any(|g| g.custom.is_none())
         && registry.crates.index.trim_end_matches('/') != Registry::CRATES_IO
     {
-        return err(&tx, "registry_mismatch", "Native synchronized publication requires the crates.io index. An index override cannot authorize an upload to crates.io.");
+        return run.fail(&tx, "registry_mismatch", "Native synchronized publication requires the crates.io index. An index override cannot authorize an upload to crates.io.");
     }
     if let Err(e) = plan.check_clean(&chain, &held, |f| a.execute && sync::needed(&chain, f, &groups)) {
-        return err(&tx, "dirty", e);
+        return run.fail(&tx, "dirty", e);
     }
+    let mut sources = sync::Sources::default();
     if groups.is_empty() {
+        match run.stopping() {
+            Ok(false) => {}
+            Ok(true) => return run.stopped(&tx),
+            Err(e) => return run.fail(&tx, "io", e),
+        }
         if a.sync_patches && a.execute {
-            if let Err(e) = sync::apply(&tx, &chain, &mut plan, &held, &groups) {
-                return err(&tx, "sync_failed", e);
+            if let Err(e) = sync::apply(&tx, &chain, &mut plan, &held, &groups, &mut sources) {
+                return run.fail(&tx, "sync_failed", e);
             }
         }
         note(&tx, "every selected package's version is on its registry already");
-        return send(&tx, summary(a.execute, planned, skipped, 0, vec![], vec![], vec![]));
+        return run.complete(&tx, summary(a.execute, planned, skipped, 0, vec![], vec![], vec![]));
     }
     // HYPERFORGE-62 (5): a package goes up after what it needs. A workspace
     // package it depends on that this run does not publish must be on its
@@ -813,10 +837,10 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
                 || "include them (closure on)".to_string(),
                 |w| format!("publish the chain: build publish --name {w} --include {}", names.join(" --include ")),
             );
-            return err(&tx, "unpublished_dependency", format!("nothing published — {}; {how}", missing.join("; ")));
+            return run.fail(&tx, "unpublished_dependency", format!("nothing published — {}; {how}", missing.join("; ")));
         }
         Ok(_) => {}
-        Err(e) => return err(&tx, "registry", e),
+        Err(e) => return run.fail(&tx, "registry", e),
     }
     // HYPERFORGE-62 (1): hyperforge's own `.hyperforge/config.toml`, changed by
     // hyperforge, is committed before an execute (cargo ships it, and would
@@ -837,7 +861,7 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         }
         match crate::v5::ops::git::commit_own_config(dir, "build publish") {
             Ok(h) => note(&tx, format!("{repo}: committed {HF_CONFIG} ({}) before publishing", h.unwrap_or_default())),
-            Err(e) => return err(&tx, "git", format!("{repo}: committing {HF_CONFIG}: {e}")),
+            Err(e) => return run.fail(&tx, "git", format!("{repo}: committing {HF_CONFIG}: {e}")),
         }
     }
     // The lockfiles as they are now: the dry runs leave them so.
@@ -845,10 +869,13 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         groups.iter().filter(|g| g.kind == PackageKind::Cargo).map(|g| g.ws_root.as_path()),
     ) {
         Ok(snapshot) => snapshot,
-        Err(e) => return err(&tx, "io", e),
+        Err(e) => return run.fail(&tx, "io", e),
     };
     // An execute publishes commits, never a working tree.
     if a.execute {
+        if let Err(e) = sources.capture(&groups) {
+            return run.fail(&tx, "git", e);
+        }
         let mut refused = Vec::new();
         for g in &groups {
             for &i in &g.crates {
@@ -861,11 +888,11 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
             }
         }
         if !refused.is_empty() {
-            return err(&tx, "dirty", format!("nothing published — uncommitted changes: {}", refused.join("; ")));
+            return run.fail(&tx, "dirty", format!("nothing published — uncommitted changes: {}", refused.join("; ")));
         }
     }
     if let Err(e) = std::fs::create_dir_all(&a.log_dir) {
-        return err(&tx, "io", format!("{}: {e}", a.log_dir.display()));
+        return run.fail(&tx, "io", format!("{}: {e}", a.log_dir.display()));
     }
     // 1. Every group's dry run, each against the others' checkouts.
     let to_publish: Vec<(String, PathBuf, PackageKind)> = groups
@@ -883,17 +910,25 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
     // still resolves its checkout while preparing the pending upload.
     match plan.edits(held.iter().map(|&i| &chain.crates[i])) {
         Ok(prior) => edits.extend(prior.into_iter().filter(|e| !sync::needed(&chain, &plan.files[e.index], &groups))),
-        Err(e) => return err(&tx, "validation", e),
+        Err(e) => return run.fail(&tx, "validation", e),
     }
     let mut rehearsal = match plan.stage(&edits) {
         Ok(r) => r,
-        Err(e) => return err(&tx, "io", e),
+        Err(e) => return run.fail(&tx, "io", e),
     };
+    let mut stop = run.stopping();
     for g in &groups {
+        if !matches!(stop, Ok(false)) {
+            break;
+        }
         // HYPERFORGE-62 (4): every other group's crates, those of this
         // group's own cargo workspace too (an earlier group of it is not on
         // crates.io yet). Only the group's own crates resolve without it.
         let own: Vec<&str> = g.crates.iter().map(|&i| chain.crates[i].name.as_str()).collect();
+        run.status.current = own.iter().map(|n| (*n).to_owned()).collect();
+        if let Err(e) = run.update(Stage::Rehearsing) {
+            return run.fail(&tx, "io", e);
+        }
         let mut patch: Vec<(String, PathBuf)> = to_publish
             .iter()
             .filter(|(n, _, kind)| *kind == PackageKind::Cargo && !own.contains(&n.as_str()))
@@ -923,32 +958,42 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         } else {
             let p = a.log_dir.join(format!("{:02}-patch.toml", g.n));
             if let Err(e) = std::fs::write(&p, chain::patch_config(&patch)) {
-                return err(&tx, "io", e.to_string());
+                return run.fail(&tx, "io", e.to_string());
             }
             Some(p)
         };
-        if run_group(&tx, &chain, g, false, patch_file.as_deref(), None, &a.log_dir).await {
+        if matches!(run_group(&tx, &chain, g, false, patch_file.as_deref(), None, &a.log_dir, 1).await, Outcome::Ok) {
             verified += u32::try_from(g.crates.len()).unwrap_or(0);
+            run.status.verified = verified;
         } else {
             failed.extend(g.crates.iter().map(|&i| chain.crates[i].name.clone()));
         }
+        stop = run.stopping();
     }
     let all_names: Vec<String> = to_publish.iter().map(|(n, ..)| n.clone()).collect();
     let unrestored = locks.restore();
     if let Err(e) = rehearsal.restore().and_then(|()| plan.check()) {
-        err(&tx, "sync_failed", format!("nothing published, check manifests after rehearsal: {e}"));
+        run.fail(&tx, "sync_failed", format!("nothing published, check manifests after rehearsal: {e}"));
         return send(&tx, summary(a.execute, planned, skipped, verified, vec![], vec![], all_names));
     }
     if !unrestored.is_empty() {
-        err(&tx, "io", format!("a lockfile the dry run moved was not put back: {}", unrestored.join("; ")));
+        run.fail(&tx, "io", format!("a lockfile the dry run moved was not put back: {}", unrestored.join("; ")));
         return send(&tx, summary(a.execute, planned, skipped, verified, vec![], vec![], all_names));
     }
+    match stop {
+        Ok(false) => {}
+        Ok(true) => {
+            run.stopped(&tx);
+            return send(&tx, summary(a.execute, planned, skipped, verified, vec![], failed, all_names));
+        }
+        Err(e) => return run.fail(&tx, "io", e),
+    }
     if !failed.is_empty() {
-        err(&tx, "dry_run_failed", format!("nothing published: the dry run failed for {}", failed.join(", ")));
+        run.fail(&tx, "dry_run_failed", format!("nothing published: the dry run failed for {}", failed.join(", ")));
         return send(&tx, summary(a.execute, planned, skipped, verified, vec![], failed, all_names));
     }
     if !a.execute {
-        return send(&tx, summary(false, planned, skipped, verified, vec![], vec![], all_names));
+        return run.complete(&tx, summary(false, planned, skipped, verified, vec![], vec![], all_names));
     }
     // HYPERFORGE-62 (3): an untracked file a Cabal sdist carries would ship
     // uncommitted. The dry run built the tarball; nothing is uploaded yet.
@@ -964,7 +1009,7 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         }
     }
     if !refused.is_empty() {
-        err(&tx, "dirty", format!("nothing published — the sdist carries uncommitted files: {}", refused.join("; ")));
+        run.fail(&tx, "dirty", format!("nothing published — the sdist carries uncommitted files: {}", refused.join("; ")));
         return send(&tx, summary(true, planned, skipped, verified, vec![], vec![], all_names));
     }
     // 2. Publish, group by group, in order; stop at the first failure.
@@ -981,35 +1026,47 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         note(&tx, "no Hackage token (HACKAGE_TOKEN, secrets://hackage/token, password-command) — cabal uses its own credentials");
     }
     let mut published: Vec<String> = Vec::new();
-    if let Err(e) = sync::apply(&tx, &chain, &mut plan, &held, &groups) {
-        err(&tx, "sync_failed", e);
+    let mut pace = rate::Pace::default();
+    if let Err(e) = sync::apply(&tx, &chain, &mut plan, &held, &groups, &mut sources) {
+        run.fail(&tx, "sync_failed", e);
         return send(&tx, summary(true, planned, skipped, verified, published, vec![], all_names));
     }
     for (gi, g) in groups.iter().enumerate() {
-        if let Err(e) = plan.check() {
-            err(&tx, "sync_failed", e);
-            let rest = all_names[published.len()..].to_vec();
-            return send(&tx, summary(true, planned, skipped, verified, published, vec![], rest));
-        }
         let token = match g.kind {
             PackageKind::Cargo => a.token.as_deref(),
             PackageKind::Cabal => hackage_token.as_deref(),
         };
-        if !run_group(&tx, &chain, g, true, None, token, &a.log_dir).await {
-            let names: Vec<String> = g.crates.iter().map(|&i| chain.crates[i].name.clone()).collect();
-            let rest: Vec<String> = all_names.iter().filter(|n| !published.contains(n)).cloned().collect();
-            let code = if published.is_empty() { "publish_failed" } else { "half_published" };
-            err(&tx, code, format!(
-                "publishing {} failed; published: [{}]; not published: [{}]",
-                names.join(", "), published.join(", "), rest.join(", ")
-            ));
-            return send(&tx, summary(true, planned, skipped, verified, published, names, rest));
+        if let Err(reason) = rate::upload(
+            &tx, &mut run, &mut pace, &chain, g, &sources, &plan, &registry.crates,
+            |attempt| run_group(&tx, &chain, g, true, None, token, &a.log_dir, attempt),
+        ).await {
+            let rest = all_names[published.len()..].to_vec();
+            let mut failed = vec![];
+            match reason {
+                rate::Failure::Stopped => run.stopped(&tx),
+                rate::Failure::Blocked(code, message) => run.fail(&tx, code, message),
+                rate::Failure::Upload => {
+                    failed.clone_from(&run.status.current);
+                    let code = if published.is_empty() { "publish_failed" } else { "half_published" };
+                    run.fail(&tx, code, format!(
+                        "publishing {} failed; published: [{}]; not published: [{}]",
+                        failed.join(", "), published.join(", "), rest.join(", ")
+                    ));
+                }
+            }
+            return send(&tx, summary(true, planned, skipped, verified, published, failed, rest));
+        }
+        // Once an upload has returned success, always finish confirmation
+        // and local synchronization, even if a stop arrives in the meantime.
+        if let Err(e) = run.update(Stage::Confirming) {
+            err(&tx, "io", e);
         }
         for &i in &g.crates {
             let c = &chain.crates[i];
             if a.sync_patches {
                 if let Err(e) = sync::confirm(&registry.crates, c).await {
-                    err(&tx, "registry_unconfirmed", format!(
+                    run.status.unconfirmed.push(c.name.clone());
+                    run.fail(&tx, "registry_unconfirmed", format!(
                         "{} {} upload returned success but is unconfirmed: {e}. Stopped before dependent uploads. Recheck the registry before retrying.", c.name, c.version
                     ));
                     let not_published = all_names[published.len() + 1..].to_vec();
@@ -1022,6 +1079,7 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
                 note(&tx, format!("{} {}: not in the index yet", c.name, c.version));
             }
             published.push(c.name.clone());
+            run.status.published.push(c.name.clone());
             let tag = format!("{}-v{}", c.name, c.version);
             let msg = format!("Release {} v{} (hyperforge build publish)", c.name, c.version);
             match git(&c.repo_dir, &["tag", "-a", &tag, "-m", &msg]) {
@@ -1029,13 +1087,13 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
                 Err(e) => note(&tx, format!("{}: tag {tag} not made: {e}", c.name)),
             }
         }
-        if let Err(e) = sync::apply(&tx, &chain, &mut plan, &g.crates, &groups[gi + 1..]) {
-            err(&tx, "sync_failed", e);
+        if let Err(e) = sync::apply(&tx, &chain, &mut plan, &g.crates, &groups[gi + 1..], &mut sources) {
+            run.fail(&tx, "sync_failed", e);
             let rest = all_names[published.len()..].to_vec();
             return send(&tx, summary(true, planned, skipped, verified, published, vec![], rest));
         }
     }
-    send(&tx, summary(true, planned, skipped, verified, published, vec![], vec![]));
+    run.complete(&tx, summary(true, planned, skipped, verified, published, vec![], vec![]));
 }
 
 /// A cargo-side command's environment: the token on execute, else none.
@@ -1164,6 +1222,14 @@ fn cabal_steps(
     Ok((cmds, format!("cabal check && cabal sdist --ignore-project -o {}", out.display()), tarball, None))
 }
 
+enum Outcome {
+    Ok,
+    Rejected(chrono::DateTime<chrono::Utc>),
+    Failed,
+}
+
+const MAX_ATTEMPTS: u32 = 4;
+
 /// One group's dry run or publish: `cargo publish -p …` in its cargo
 /// workspace, the repo's own `[publish]` step, or a Cabal package's
 /// [`cabal_steps`]. Output goes to a log under the run's dir; the event
@@ -1177,17 +1243,19 @@ async fn run_group(
     patch_file: Option<&Path>,
     token: Option<&str>,
     log_dir: &Path,
-) -> bool {
+    attempt: u32,
+) -> Outcome {
     let phase = if execute { "execute" } else { "dry_run" };
     let names: Vec<String> = g.crates.iter().map(|&i| chain.crates[i].name.clone()).collect();
     let repo_short = g.repo.rsplit('/').next().unwrap_or(&g.repo).to_string();
-    let log = log_dir.join(format!("{:02}-{repo_short}-{phase}.log", g.n));
+    let suffix = if attempt == 1 { String::new() } else { format!("-{attempt}") };
+    let log = log_dir.join(format!("{:02}-{repo_short}-{phase}{suffix}.log", g.n));
     let cabal = if g.kind == PackageKind::Cabal {
         match cabal_steps(&chain.crates[g.crates[0]], execute, token, log_dir) {
             Ok(steps) => Some(steps),
             Err(e) => {
                 err(tx, "io", format!("{}: {e}", names.join(", ")));
-                return false;
+                return Outcome::Failed;
             }
         }
     } else {
@@ -1210,6 +1278,12 @@ async fn run_group(
         c.arg("publish").current_dir(&g.ws_root);
         if g.crates_io {
             c.args(["--registry", "crates-io"]);
+            if execute && token.is_some() {
+                // Use the resolved secret without invoking an interactive
+                // credential helper again on a detached retry.
+                c.args(["--config", "registry.credential-provider=\"cargo:token\""]);
+                c.env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN");
+            }
         }
         if !execute {
             c.args(["--dry-run", "--allow-dirty"]);
@@ -1233,7 +1307,7 @@ async fn run_group(
         Ok(f) => f,
         Err(e) => {
             err(tx, "io", format!("{}: {e}", log.display()));
-            return false;
+            return Outcome::Failed;
         }
     };
     let event = |state: &str, tail: Option<String>| BuildEvent::PublishGroup {
@@ -1251,7 +1325,7 @@ async fn run_group(
     for mut cmd in cmds {
         let (Ok(out), Ok(errf)) = (file.try_clone(), file.try_clone()) else {
             err(tx, "io", "log file");
-            return false;
+            return Outcome::Failed;
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(errf));
         ok = match cmd.status().await {
@@ -1276,14 +1350,24 @@ async fn run_group(
             note(tx, format!("{}: cabal check: {warnings} warnings (not failures); see {}", names.join(", "), log.display()));
         }
     }
-    let tail = if ok {
-        None
-    } else {
-        std::fs::read_to_string(&log).ok().map(|s| {
-            let lines: Vec<&str> = s.lines().collect();
-            lines[lines.len().saturating_sub(30)..].join("\n")
-        })
-    };
-    send(tx, event(if ok { "ok" } else { "failed" }, tail));
-    ok
+    if ok {
+        send(tx, event("ok", None));
+        return Outcome::Ok;
+    }
+    let output = std::fs::read_to_string(&log).ok();
+    let tail = output.as_ref().map(|s| {
+        let lines: Vec<&str> = s.lines().collect();
+        lines[lines.len().saturating_sub(30)..].join("\n")
+    });
+    if execute && attempt < MAX_ATTEMPTS && g.crates_io && g.custom.is_none() && g.kind == PackageKind::Cargo {
+        if let (Some(bucket), Some(log), [i]) = (g.bucket, output.as_ref(), g.crates.as_slice()) {
+            let c = &chain.crates[*i];
+            if let Some(until) = bucket.rejection(log, &c.name, &c.version, chrono::Utc::now()) {
+                send(tx, event("rate_limited", tail));
+                return Outcome::Rejected(until);
+            }
+        }
+    }
+    send(tx, event("failed", tail));
+    Outcome::Failed
 }

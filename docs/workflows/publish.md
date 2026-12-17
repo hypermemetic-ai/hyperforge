@@ -83,6 +83,38 @@ repair missing local pins without uploading again. Each `requirement_bumped`
 event identifies the manifest and old and new requirements. Only events
 with `dry_run = false` report a persistent edit.
 
+### Wait for crates.io and check a running release
+
+For a native Cargo workspace release with `--sync-patches true --execute true`,
+Hyperforge waits automatically when crates.io explicitly rejects an upload
+with HTTP 429 and gives a retry time. Cargo uploads a source archive. Skipping
+its local verification would leave the registry's upload limit in effect.
+One workspace can have one active release or rehearsal at a time.
+
+```sh
+axon -j -P 44104 hyperforge build publish --name studio --include dashboard --sync-patches true --execute true
+axon -j -P 44104 hyperforge build publish_status --name studio
+axon -j -P 44104 hyperforge build publish_stop --name studio --run "$run"
+```
+
+Use the `run` value from the status response for a stop request. Closing
+the client leaves the worker running. A `publish_progress` event in the
+`waiting` state gives the current package, next attempt, UTC `retry_at`
+and confirmed packages. A stop interrupts a wait or takes effect between
+steps. An upload in progress finishes confirmation and local pin updates.
+After a daemon restart an unfinished run shows as `interrupted`. Check
+the registry and repeat the publish command to continue.
+
+Each rejection keeps its own log. The worker retries only that package,
+up to three times, after checking the registry, Git revision, shipped
+files and manifests again. It spaces subsequent uploads using the
+[crates.io limits](https://crates.io/docs/rate-limits) for the exhausted
+category. New names and updates have separate allowances. Pass
+`--wait-for-rate-limit false` to return on the first rejection. Unknown
+errors, uncertain uploads, changed sources, a new owner of a previously
+unused name and invalid deadlines stop the release. Custom steps, dry
+runs and other registries never retry automatically.
+
 ### Independent Cargo roots in one checkout
 
 By default the chain reads the root package and its Cargo workspace members.

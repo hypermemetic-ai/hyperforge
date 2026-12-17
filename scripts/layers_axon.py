@@ -23,6 +23,10 @@ dry_run = '''
 set -eu
 echo "$HF_PUBLISH_CRATES" >> ../checks
 echo scratch > Cargo.lock
+if test -e ../pause; then
+    echo ready > ../paused
+    while test -e ../pause; do sleep 0.1; done
+fi
 test ! -e ../fail-check
 '''
 execute = '''
@@ -46,7 +50,7 @@ def isolated(root):
     # No inherited credentials, helpers, user config or native upload tool.
     tools = root / "bin"
     tools.mkdir()
-    for name in ("git", "sh", "cp", "cmp"):
+    for name in ("git", "sh", "cp", "cmp", "sleep"):
         (tools / name).symlink_to(binary(name))
     home = root / "home"
     home.mkdir(mode=0o700)
@@ -241,7 +245,7 @@ def exercise(root, env, daemon, port, axon, synapse):
         help_text = run(env, root, axon, "-P", port, "hyperforge", "build", method, "--help").stdout
         flags = ["--name", "--include", "--exclude", "--closure"]
         if method == "publish":
-            flags += ["--execute", "--sync-patches"]
+            flags += ["--execute", "--sync-patches", "--wait-for-rate-limit"]
         assert all(flag in help_text.split() for flag in flags), help_text
 
     plan = cli("publish_plan", *filters)
@@ -266,13 +270,57 @@ def exercise(root, env, daemon, port, axon, synapse):
     assert dry["type"] == "publish_summary" and not dry["execute"] and dry["verified"] == 2, dry
     assert (ws / "checks").read_text().splitlines() == ORDER and snapshot(ws, env) == before
     execute = [*publish, "--execute", "true"]
+    cli("publish", *name, "--wait-for-rate-limit", "true", error="validation")
+    # Drop the original caller in a staged rehearsal. A fresh caller can
+    # inspect and stop it without starting a competing publish or upload.
+    pause = ws / "pause"
+    pause.touch()
+    caller = subprocess.Popen([axon, "-j", "-P", port, "hyperforge", "build", *execute],
+                              cwd=root, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 15
+        while not (ws / "paused").exists():
+            assert caller.poll() is None and time.monotonic() < deadline, "never entered rehearsal"
+            time.sleep(0.05)
+        caller.terminate()
+        caller.wait(timeout=5)
+        active, = cli("publish_status", *name)
+        assert active["state"] == "rehearsing" and active["current"] == ORDER[:1], active
+        assert active["execute"] and not active["stop_requested"] and active["published"] == []
+        assert legacy("build", "publish_status", *name) == [active]
+        cli(*publish, error="publish_busy")
+        cli("publish_stop", *name, "--run", "stale", error="publish_stop")
+        stopping, = cli("publish_stop", *name, "--run", active["run"])
+        assert stopping["stop_requested"], stopping
+    finally:
+        pause.unlink()
+        if caller.poll() is None:
+            caller.terminate()
+            caller.wait(timeout=5)
+    deadline = time.monotonic() + 10
+    while True:
+        stopped, = cli("publish_status", *name)
+        if stopped["state"] == "stopped":
+            break
+        assert time.monotonic() < deadline, stopped
+        time.sleep(0.05)
+    assert stopped["published"] == [] and snapshot(ws, env) == before
+    assert not (ws / "uploads").exists() and not (ws / "runtime/Cargo.lock").exists()
+    cli("publish_stop", *name, "--run", active["run"], error="publish_stop")
+    print("Disconnected Axon, checked the live run via both clients, refused overlap and stopped safely")
     (ws / "fail-check").touch()
     cli(*execute, error="dry_run_failed")
+    failed, = cli("publish_status", *name)
+    assert failed["state"] == "failed" and failed["failure_code"] == "dry_run_failed", failed
     assert snapshot(ws, env) == before and not (ws / "uploads").exists() and not list(rows.iterdir())
     (ws / "fail-check").unlink()
 
     done = cli(*execute)[-1]
     assert done["type"] == "publish_summary" and done["execute"] and done["published"] == ORDER, done
+    finished, = cli("publish_status", *name)
+    assert finished["state"] == "complete" and finished["published"] == ORDER, finished
+    assert finished["verified"] == 2 and finished["run"] != active["run"] and not finished["stop_requested"]
     assert sorted(p.name for p in rows.iterdir()) == sorted(ORDER)
     after = snapshot(ws, env)
     for repo in ("app", "tool"):

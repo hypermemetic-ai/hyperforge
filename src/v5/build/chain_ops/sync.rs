@@ -1,9 +1,10 @@
 //! The crates.io-specific checks for version synchronization. Keep selection,
 //! grouping, rehearsal and upload in the existing chain publisher.
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::rate::Bucket;
 use super::{chain, err, git, note, rel, send, BuildEvent, Chain, CrateNode, Group, Registry, Tx};
 use crate::v5::build::patches::{Edit, File, Plan};
 
@@ -178,14 +179,15 @@ pub(super) fn inventory(tx: &Tx, chain: &Chain, sel: &[usize], plan: &Plan) {
 
 /// Only an exact, non-yanked row is evidence of deployment. An existing
 /// yanked release cannot be overwritten by another upload of that version.
-pub(super) async fn visible(registry: &Registry, c: &CrateNode) -> Result<bool, String> {
+pub(super) async fn pending(registry: &Registry, c: &CrateNode) -> Result<Option<Bucket>, String> {
     let rows = tokio::time::timeout(Duration::from_secs(10), registry.checked_versions(&c.name))
         .await
         .map_err(|_| format!("{}: registry timed out", c.name))??;
     match rows.iter().find(|p| p.version == c.version) {
         Some(p) if p.yanked => Err(format!("{} {} is yanked", c.name, c.version)),
-        Some(_) => Ok(true),
-        None => Ok(false),
+        Some(_) => Ok(None),
+        None if rows.is_empty() => Ok(Some(Bucket::NewName)),
+        None => Ok(Some(Bucket::Update)),
     }
 }
 
@@ -199,7 +201,7 @@ pub(super) async fn confirm(registry: &Registry, c: &CrateNode) -> Result<(), St
         if attempt != 0 {
             tokio::time::sleep(interval).await;
         }
-        if visible(registry, c).await? {
+        if pending(registry, c).await?.is_none() {
             return Ok(());
         }
     }
@@ -221,6 +223,45 @@ pub(super) fn needed(chain: &Chain, file: &File, pending: &[Group]) -> bool {
     })
 }
 
+/// The execute phase may outlive the person who started it. Remember what
+/// we rehearsed, advancing only across our own path-limited pin commits.
+#[derive(Default)]
+pub(super) struct Sources(BTreeMap<PathBuf, String>);
+
+impl Sources {
+    pub(super) fn capture(&mut self, groups: &[Group]) -> Result<(), String> {
+        for g in groups.iter().filter(|g| g.bucket.is_some()) {
+            if !self.0.contains_key(&g.repo_dir) {
+                self.0.insert(
+                    g.repo_dir.clone(),
+                    git(&g.repo_dir, &["rev-parse", "HEAD"])?,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(&self, dir: &Path) -> Result<(), String> {
+        if let Some(expected) = self.0.get(dir) {
+            if &git(dir, &["rev-parse", "HEAD"])? != expected {
+                return Err(format!("{}: HEAD changed since rehearsal", dir.display()));
+            }
+        }
+        Ok(())
+    }
+
+    fn committed(&mut self, dir: &Path) -> Result<(), String> {
+        if let Some(expected) = self.0.get_mut(dir) {
+            let head = git(dir, &["rev-parse", "HEAD"])?;
+            if git(dir, &["rev-parse", &format!("{}^", head.trim())])? != *expected {
+                return Err(format!("{}: HEAD changed during pin commit", dir.display()));
+            }
+            *expected = head;
+        }
+        Ok(())
+    }
+}
+
 /// Apply exactly the versions just confirmed. Keep a pending upload's repo
 /// clean with a path-limited commit. Other consumers stay as local edits.
 pub(super) fn apply(
@@ -229,6 +270,7 @@ pub(super) fn apply(
     plan: &mut Plan,
     confirmed: &[usize],
     pending: &[Group],
+    sources: &mut Sources,
 ) -> Result<(), String> {
     let edits = plan.edits(confirmed.iter().map(|&i| &chain.crates[i]))?;
     if !edits.is_empty() {
@@ -247,6 +289,7 @@ pub(super) fn apply(
     }
     for ((repo, dir), files) in repos {
         plan.check()?;
+        sources.check(&dir)?;
         let mut args = vec![
             "commit",
             "-q",
@@ -258,6 +301,7 @@ pub(super) fn apply(
         args.extend(files.iter().map(String::as_str));
         git(&dir, &args)
             .map_err(|e| format!("{repo}: confirmed versions written, commit failed: {e}"))?;
+        sources.committed(&dir)?;
         let hash = git(&dir, &["rev-parse", "--short", "HEAD"])?;
         send(
             tx,
