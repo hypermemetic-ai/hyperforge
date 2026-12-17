@@ -1,0 +1,10 @@
+[[pipeline]]
+name = "wasm-compat"
+[pipeline.env]
+HF_WASM_WORKSPACES = "relay-36 hypermemetic"
+[[pipeline.stage]]
+name = "inventory"
+trigger = "auto"
+timeout_minutes = 90
+outputs = ["report", "pass", "partial", "failed", "unknown", "skipped"]
+run = 'python3 -B -m unittest discover -s scripts -p test_wasm_compat.py && python3 scripts/wasm_compat.py'

@@ -53,3 +53,53 @@ hf ci run --name hypermemetic --level 2 --dry_run true # the steps, not run
 ```
 
 A failed step stops that repo's later steps; the other repos still run. The run ends with `runner_summary` (its `table` has a row per repo: passed, failed with the step and exit, or skipped with why: no `[ci]`, `skip_validate`, no such level, no checkout) and with an error when anything failed, so a script sees a non-zero exit.
+
+## Which Rust repositories build for browser WebAssembly?
+
+Register this checkout once on a trusted Hyperforge runner. The inventory runs
+on demand. Change `HF_WASM_WORKSPACES` in `.hyperforge/pipelines.toml` to
+the space-separated names of local Hyperforge workspaces on that runner.
+Each name selects a YAML file from `$HF_CONFIG/workspaces` (by default
+`~/.config/hyperforge/workspaces`). Only select trusted checkouts. Cargo
+executes their build scripts and procedural macros as the runner user.
+
+Install Python 3.9+ with PyYAML, Rust and Cargo. For C dependencies, make
+Clang with WebAssembly support and llvm-ar available on PATH or set
+`CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`. The runner
+also recognizes these tools in `~/.local/opt/wasm-llvm/bin`.
+
+```bash
+rustup target add wasm32-unknown-unknown
+hf ci add --path "$(pwd -P)"
+hf ci wasm-compat start
+hf ci wasm-compat log --run 1 --stage inventory   # use the returned run number
+
+# To check one workspace outside CI
+python3 scripts/wasm_compat.py hypermemetic --timeout 300
+```
+
+The stage first tests the scanner on disposable Git repositories. Then it
+discovers tracked Cargo manifests, expands workspace members once and builds
+each default-feature library and binary separately. It uses the current working
+tree, local Cargo cache and existing lockfiles with `--offline --locked`.
+Populate dependencies and resolve stale lockfiles in the owning project before
+retrying. Each product has a five-minute timeout by default.
+
+| Checkout result | How to read it |
+| --- | --- |
+| pass | All tested products built. |
+| partial | At least one built and another failed or lacks evidence. |
+| failed | All tested products returned build errors. |
+| unknown | No success and at least one inconclusive result such as a missing dependency. |
+| skipped | No eligible products. Examples include host-only proc macros and binaries behind explicit feature flags. |
+
+The CI stage succeeds when it obtains at least one conclusive checkout result.
+Read its counts and log to find failures. The `report` output points to a
+run-specific JSON file under `target/wasm-compat/` on the runner. It includes
+workspace, checkout, revision, dirty flag, Cargo commands and paths to failure
+logs. A checkout in two workspaces counts twice. Treat raw logs as local data.
+
+A product marked `wasm` emitted a module with the WebAssembly magic bytes.
+A `library` built for the target and may need a consuming application to link
+it. A build error can also affect native builds. This inventory neither runs
+browser code nor tests WASI or optional feature combinations.
