@@ -1,5 +1,14 @@
 # Onboarding
 
+For GitHub, `scripts/bootstrap.sh ORG [REPO]` uses Axon on the local
+Hyperforge port. Set `AXON_BIN` to the kit's `bin/axon` and
+`HYPERFORGE_LAYERS_REGISTRY` to its `registry` before building from source.
+The script configures the GitHub CLI, imports the organization, and clones
+one named repository or the whole workspace. Hyperforge reads the GitHub
+CLI token with `gh-token://` and stores it under the org's secret reference.
+
+## Manual setup
+
 `hf` is `synapse -P 44104 lforge-v5 hyperforge` (see the README).
 
 1. Start the daemon (README, *Install and run*) and check `hf status`.

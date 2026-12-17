@@ -1356,7 +1356,7 @@ impl BuildService {
             let mut ok = 0u32;
             let mut errored = 0u32;
             for (r, dir) in members {
-                match exec::run_shell(&dir, &cmd) {
+                match exec::run_shell_async(&dir, &cmd).await {
                     Ok(res) => {
                         if res.exit_code == 0 { ok += 1; } else { errored += 1; }
                         yield BuildEvent::ExecOutput {
@@ -1396,7 +1396,7 @@ impl BuildService {
             let dir = match resolve_single_repo_dir(&config_dir, &org, &name) {
                 Ok(d) => d, Err(e) => { yield err("not_found", e); return; }
             };
-            match exec::run_shell(&dir, &cmd) {
+            match exec::run_shell_async(&dir, &cmd).await {
                 Ok(res) => yield BuildEvent::ExecOutput {
                     reference: Some(crate::v5::repos::RepoRefWire { org, name }),
                     path: dir.display().to_string(),

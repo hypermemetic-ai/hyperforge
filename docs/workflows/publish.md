@@ -21,6 +21,15 @@ workspace and visits each one before its consumers. For example, if
 `dashboard` uses `widgets` and `widgets` uses `runtime`, the order is
 `runtime`, `widgets`, `dashboard`. There is no list of steps to maintain.
 
+With Axon, preview the order and edits offline, then rehearse against the
+registry. Keep `--execute` off until you have reviewed the report. Both
+clients use the same dependency and version checks.
+
+```bash
+axon -j -P 44104 hyperforge build publish_plan --name studio --include dashboard
+axon -j -P 44104 hyperforge build publish --name studio --include dashboard --sync-patches true
+```
+
 | Command | Effect |
 | --- | --- |
 | `hf build publish_plan --name studio` | Inventory every Cargo package offline. Show positions, private packages, local blockers and conditional version edits. |
