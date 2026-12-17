@@ -177,6 +177,60 @@ pub(super) fn inventory(tx: &Tx, chain: &Chain, sel: &[usize], plan: &Plan) {
     }
 }
 
+/// Rehearse against other pending crates, including peers of this package.
+/// Cargo keeps their path dependencies, but strips paths from the package
+/// being verified. Give both routes a single source of types. A confirmed
+/// path dependency can be in a separate workspace and have paths of its own.
+pub(super) fn rehearsal_patches(
+    chain: &Chain,
+    groups: &[Group],
+    current: &Group,
+    held: &[usize],
+) -> Vec<(String, PathBuf)> {
+    let mut patch: Vec<_> = groups
+        .iter()
+        .filter(|g| g.kind == chain::PackageKind::Cargo && g.n != current.n)
+        .flat_map(|g| g.crates.iter().copied())
+        .collect();
+    let mut seen: BTreeSet<_> = patch.iter().copied().collect();
+    let workspaces: BTreeSet<_> = patch.iter().map(|&i| &chain.crates[i].ws_root).collect();
+    for &i in held {
+        let c = &chain.crates[i];
+        if c.kind == chain::PackageKind::Cargo && workspaces.contains(&c.ws_root) && seen.insert(i)
+        {
+            patch.push(i);
+        }
+    }
+    if current.crates_io {
+        // select() checked each path against the selected checkout. Limit
+        // this walk to the exact versions the registry already confirmed.
+        let available: BTreeMap<_, _> = held
+            .iter()
+            .map(|&i| (chain.crates[i].name.as_str(), i))
+            .collect();
+        let mut next = 0;
+        while next < patch.len() {
+            for dep in &chain.crates[patch[next]].deps {
+                if dep.path.is_some() {
+                    if let Some(&i) = available.get(dep.package.as_str()) {
+                        if seen.insert(i) {
+                            patch.push(i);
+                        }
+                    }
+                }
+            }
+            next += 1;
+        }
+    }
+    patch
+        .into_iter()
+        .map(|i| {
+            let c = &chain.crates[i];
+            (c.name.clone(), c.dir.clone())
+        })
+        .collect()
+}
+
 /// Only an exact, non-yanked row is evidence of deployment. An existing
 /// yanked release cannot be overwritten by another upload of that version.
 pub(super) async fn pending(registry: &Registry, c: &CrateNode) -> Result<Option<Bucket>, String> {

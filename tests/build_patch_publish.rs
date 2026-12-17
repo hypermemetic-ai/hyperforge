@@ -276,6 +276,60 @@ async fn patches_follow_confirmed_publications_and_resume_without_reuploading() 
 }
 
 #[tokio::test]
+async fn rehearsal_unifies_a_confirmed_path_dependency_across_workspace_roots() {
+    let _guard = REGISTRY.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (ws, index, service) = fixture(&tmp);
+    fs::create_dir_all(index.join("hf/69")).unwrap();
+    fs::copy(
+        ws.join("rows/hf69-runtime"),
+        index.join("hf/69/hf69-runtime"),
+    )
+    .unwrap();
+    // The published app sees a registry runtime. The UI being patched into
+    // its rehearsal sees the same runtime by path from a separate workspace.
+    let app = ws.join("app/Cargo.toml");
+    let manifest = fs::read_to_string(&app).unwrap() + "hf69-runtime = '=1.2.3'\n";
+    fs::write(&app, &manifest).unwrap();
+    git(
+        &ws.join("app"),
+        &["commit", "-qam", "use the runtime directly"],
+    );
+    let ev = call(
+        &service,
+        "build.publish",
+        json!({
+            "name":"chain", "include":["hf69-app"], "sync_patches":true
+        }),
+    )
+    .await;
+    assert!(events(&ev, "error").is_empty(), "{ev:#?}");
+    assert_eq!(events(&ev, "publish_summary")[0]["skipped"], 1);
+    let steps = events(&ev, "publish_group");
+    let patch = |name: &str| {
+        let step = steps.iter().find(|e| e["crates"] == json!([name])).unwrap();
+        let path = Path::new(step["log"].as_str().unwrap())
+            .with_file_name(format!("{:02}-patch.toml", step["group"].as_u64().unwrap()));
+        fs::read_to_string(path)
+            .unwrap()
+            .parse::<toml::Value>()
+            .unwrap()
+    };
+    let config = patch("hf69-app");
+    let paths = &config["patch"]["crates-io"];
+    assert_eq!(
+        paths["hf69-runtime"]["path"].as_str(),
+        ws.join("runtime").to_str()
+    );
+    assert!(paths.get("hf69-ui").is_some() && paths.get("hf69-app").is_none());
+    assert!(patch("hf69-ui")["patch"]["crates-io"]
+        .get("hf69-runtime")
+        .is_none());
+    assert_eq!(fs::read_to_string(app).unwrap(), manifest);
+    assert!(!ws.join("uploads").exists());
+}
+
+#[tokio::test]
 async fn resume_a_previous_local_pin_and_never_advance_after_a_failed_step() {
     let _guard = REGISTRY.lock().await;
     let tmp = tempfile::tempdir().unwrap();

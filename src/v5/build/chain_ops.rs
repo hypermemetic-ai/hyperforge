@@ -895,12 +895,8 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         return run.fail(&tx, "io", format!("{}: {e}", a.log_dir.display()));
     }
     // 1. Every group's dry run, each against the others' checkouts.
-    let to_publish: Vec<(String, PathBuf, PackageKind)> = groups
-        .iter()
-        .flat_map(|g| g.crates.iter().map(|&i| {
-            let c = &chain.crates[i];
-            (c.name.clone(), c.dir.clone(), c.kind)
-        }))
+    let all_names: Vec<String> = groups.iter()
+        .flat_map(|g| g.crates.iter().map(|&i| chain.crates[i].name.clone()))
         .collect();
     let mut verified = 0u32;
     let mut failed: Vec<String> = Vec::new();
@@ -921,38 +917,11 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         if !matches!(stop, Ok(false)) {
             break;
         }
-        // HYPERFORGE-62 (4): every other group's crates, those of this
-        // group's own cargo workspace too (an earlier group of it is not on
-        // crates.io yet). Only the group's own crates resolve without it.
-        let own: Vec<&str> = g.crates.iter().map(|&i| chain.crates[i].name.as_str()).collect();
-        run.status.current = own.iter().map(|n| (*n).to_owned()).collect();
+        run.status.current = g.crates.iter().map(|&i| chain.crates[i].name.clone()).collect();
         if let Err(e) = run.update(Stage::Rehearsing) {
             return run.fail(&tx, "io", e);
         }
-        let mut patch: Vec<(String, PathBuf)> = to_publish
-            .iter()
-            .filter(|(n, _, kind)| *kind == PackageKind::Cargo && !own.contains(&n.as_str()))
-            .map(|(n, d, _)| (n.clone(), d.clone()))
-            .collect();
-        // A crate the registry already holds at this version, in the cargo
-        // workspace of a crate patched above: patched too. A patched crate's
-        // own path dependency on it resolves to the checkout, while another
-        // crate's registry dependency on it resolves to the registry's copy —
-        // two crates of one name, and their types never meet (menger 0.13.0:
-        // menger-notes patched, menger-tickets-api 0.13.0 held, its
-        // `Role` and the checkout's `Role` two types). At the version the
-        // registry holds, the checkout's copy is the one the registry got.
-        let patched_ws: Vec<&PathBuf> = to_publish
-            .iter()
-            .filter(|(n, _, kind)| *kind == PackageKind::Cargo && !own.contains(&n.as_str()))
-            .filter_map(|(n, ..)| chain.crates.iter().find(|c| &c.name == n).map(|c| &c.ws_root))
-            .collect();
-        patch.extend(
-            held.iter()
-                .map(|&i| &chain.crates[i])
-                .filter(|c| c.kind == PackageKind::Cargo && !own.contains(&c.name.as_str()) && patched_ws.contains(&&c.ws_root))
-                .map(|c| (c.name.clone(), c.dir.clone())),
-        );
+        let patch = sync::rehearsal_patches(&chain, &groups, g, &held);
         let patch_file = if patch.is_empty() || g.kind == PackageKind::Cabal {
             None
         } else {
@@ -970,7 +939,6 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         }
         stop = run.stopping();
     }
-    let all_names: Vec<String> = to_publish.iter().map(|(n, ..)| n.clone()).collect();
     let unrestored = locks.restore();
     if let Err(e) = rehearsal.restore().and_then(|()| plan.check()) {
         run.fail(&tx, "sync_failed", format!("nothing published, check manifests after rehearsal: {e}"));
@@ -989,6 +957,7 @@ pub async fn publish(tx: Tx, a: PublishArgs) {
         Err(e) => return run.fail(&tx, "io", e),
     }
     if !failed.is_empty() {
+        run.status.current.clone_from(&failed);
         run.fail(&tx, "dry_run_failed", format!("nothing published: the dry run failed for {}", failed.join(", ")));
         return send(&tx, summary(a.execute, planned, skipped, verified, vec![], failed, all_names));
     }
