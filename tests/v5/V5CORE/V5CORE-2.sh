@@ -6,8 +6,8 @@ source "$(dirname "$0")/../harness/lib.sh"
 # Spawn daemon on ephemeral port (harness isolates from v4 on 44104).
 hf_spawn
 
-# Registry shows lforge-v5 on our port.
-synapse -P "$HF_PORT" list | hf_assert_event '.name == "lforge-v5"'
+# Check native discovery.
+axon -j -P "$HF_PORT" hyperforge schema | hf_assert_event '.activation == "hyperforge"'
 
 # Schema introspection: root HyperforgeService has zero methods and zero children
 # at the V5CORE-2 baseline. (This script is the V5CORE-2 acceptance — later

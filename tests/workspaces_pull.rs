@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -117,18 +117,7 @@ impl Fx {
     }
 
     async fn call(&self, method: &str, params: Value) -> Vec<Value> {
-        let mut stream = self
-            .service
-            .call(method, params, None, None)
-            .await
-            .unwrap_or_else(|e| panic!("{method}: {e:?}"));
-        let mut out = Vec::new();
-        while let Some(item) = stream.next().await {
-            if let PlexusStreamItem::Data { content, .. } = item {
-                out.push(content.into_value());
-            }
-        }
-        out
+        support::events(&self.service, method, params).collect().await
     }
 }
 
@@ -362,12 +351,11 @@ async fn a_long_pull_answers_pings_while_it_runs() {
 
     let d = start_daemon(root).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", d.port)).await.unwrap();
-    let call = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "lforge-v5.call",
-        "params": {"method": "lforge-v5.hyperforge.workspaces.pull", "params": {"name": "w"}},
-    });
+    let call = json!([1,1,["hyperforge.workspaces.pull",{"name":"w"}]]);
     let started = Instant::now();
-    ws.send(Message::Text(call.to_string().into())).await.unwrap();
+    for frame in [call, json!([1,6,100])] {
+        ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+    }
 
     let mut pinged: Option<Instant> = None;
     let mut pong_after: Option<Duration> = None;

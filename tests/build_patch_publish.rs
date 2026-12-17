@@ -9,17 +9,11 @@ use std::{
 
 use futures::StreamExt;
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 
 async fn call(service: &HyperforgeService, method: &str, params: Value) -> Vec<Value> {
-    let mut stream = service.call(method, params, None, None).await.unwrap();
-    let mut result = Vec::new();
-    while let Some(item) = stream.next().await {
-        if let PlexusStreamItem::Data { content, .. } = item {
-            result.push(content.into_value());
-        }
-    }
+    let result:Vec<_> = support::events(service, method, params).collect().await;
     assert!(!result.is_empty(), "{method} returned no events");
     result
 }

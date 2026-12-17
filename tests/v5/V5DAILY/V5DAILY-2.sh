@@ -10,7 +10,7 @@ n=0
 while IFS= read -r msg; do
     cmd="$(sed -E 's/^[^`]*`([^`]*)`.*$/\1/' <<<"$msg")"
     read -r -a words <<<"$cmd"
-    help="$("$__HF_SYNAPSE_BIN" -P "$HF_PORT" lforge-v5 hyperforge "${words[0]}" "${words[1]}" --help 2>&1)"
+    help="$("$__HF_AXON_BIN" -P "$HF_PORT" hyperforge "${words[0]}" "${words[1]}" --help 2>&1)"
     for w in "${words[@]:2}"; do
         if [[ "$w" == --* ]]; then
             grep -q -- "$w " <<<"$help" || { echo "FAIL: $cmd: $w not in help"; exit 1; }

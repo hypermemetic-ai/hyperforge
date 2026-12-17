@@ -1,0 +1,13 @@
+[package]
+name = "hyperforge-methods"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Generate direct Layers registrations from Hyperforge's event stream methods"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2", features = ["full"] }
+quote = "1"

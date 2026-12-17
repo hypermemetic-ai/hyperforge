@@ -21,11 +21,11 @@ run = "deploy/pipeline local --image \"$IMAGE\""
 ```bash
 hf ci add --path ~/dev/.../menger
 hf ci pipelines
-hf ci menger-app start                             # a run; auto stages start
-hf ci menger-app trigger --run 7 --stage deploy-local
-hf ci menger-app watch --run 7 --follow true
-hf ci menger-app log --run 7 --stage build
-hf ci menger-app cancel --run 7 --stage deploy-local
+hf ci 'pipeline[name=menger-app]' start                             # a run; auto stages start
+hf ci 'pipeline[name=menger-app]' trigger --run 7 --stage deploy-local
+hf ci 'pipeline[name=menger-app]' watch --run 7 --follow true
+hf ci 'pipeline[name=menger-app]' log --run 7 --stage build
+hf ci 'pipeline[name=menger-app]' cancel --run 7 --stage deploy-local
 ```
 
 Axon selects the same registered pipeline by name. Quote the brackets so
@@ -63,7 +63,7 @@ hf ci run --path ~/dev/.../plexus-core                 # every local runner, bui
 hf ci run --path ~/dev/.../plexus-core --level 3       # one runner: the PERF-6 gate
 hf ci run --name hypermemetic --level 0                # every member with [ci], a result table at the end
 hf ci run --name hypermemetic --include 'plexus-*' --test false
-hf ci run --name hypermemetic --level 2 --dry_run true # the steps, not run
+hf ci run --name hypermemetic --level 2 --dry-run true # the steps, not run
 ```
 
 A failed step stops that repo's later steps; the other repos still run. The run ends with `runner_summary` (its `table` has a row per repo: passed, failed with the step and exit, or skipped with why: no `[ci]`, `skip_validate`, no such level, no checkout) and with an error when anything failed, so a script sees a non-zero exit.

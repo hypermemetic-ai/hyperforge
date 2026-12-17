@@ -11,51 +11,7 @@ __HF_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 __HF_V5_TESTS_DIR="$(cd "$__HF_HARNESS_DIR/.." && pwd)"
 __HF_REPO_ROOT="$(cd "$__HF_V5_TESTS_DIR/../.." && pwd)"
 
-# Every daemon here listens on a throwaway port, and a held synapse
-# connection outlives its server by the hold window: one test run left
-# 1,400 orphaned `synapse _hold` processes on 2026-11-02 (SYNAPSE-40).
-# Each synapse call dials its own connection instead.
-export SYNAPSE_NO_HOLD=1
-# synapse dies writing non-ASCII under a non-UTF-8 locale; a test run
-# from a bare shell must not fail on that.
-case "${LC_ALL:-${LANG:-}}" in *UTF-8*|*utf8*) ;; *) export LC_ALL=C.UTF-8 ;; esac
-
-# synapse(1) writes human-readable diagnostics (e.g. the "Available
-# backends" listing shown when a subcommand isn't recognised) to stderr
-# while keeping stdout for RPC output. Tests that pipe `synapse -P <port>
-# list | hf_assert_event '.name == "..."'` expect the listing to land on
-# the assertion's stdin. Wrap the binary as a shell function that folds
-# stderr into stdout so those tests observe the full output stream.
-# The underlying `synapse` binary is located once and cached.
-#
-# Use `type -P` (not `command -v`) so that if a subshell re-sources this
-# file after the wrapper function is already defined, lookup still
-# resolves to the real executable rather than recursing back into the
-# wrapper (which would blow the stack and segfault bash).
-__HF_SYNAPSE_BIN="$(type -P synapse 2>/dev/null || true)"
-if [[ -z "$__HF_SYNAPSE_BIN" ]]; then
-    echo "harness: synapse(1) not on PATH; tests require synapse >= 3.10" >&2
-fi
-synapse() {
-    # Merge stderr into stdout so "Backend not found"-style diagnostics
-    # reach piped consumers. Also swallow the binary's exit code — test
-    # scripts under `set -euo pipefail` use the output stream via jq
-    # filters to make assertions; the underlying RPC layer's exit code
-    # is deliberately not the assertion surface. Tests that need to
-    # observe exit status wrap the call in `set +e`.
-    #
-    # `set -e` propagates into functions in bash, so a naive call would
-    # abort the caller as soon as synapse exits non-zero even if we
-    # later `return 0`. Use an explicit `|| true` to neutralise that.
-    "$__HF_SYNAPSE_BIN" "$@" 2>&1 || true
-    return 0
-}
-# Do NOT `export -f synapse` — exported functions round-trip through the
-# `BASH_FUNC_synapse%%` environment variable, and bash (5.3) segfaults
-# when a subshell re-sources this file and redefines a function that
-# already exists in the exported env. Subshells that need the shim will
-# re-`source` this file themselves; that's cheap and avoids the crash.
-
+__HF_AXON_BIN="$(type -P axon)"
 # Locate the hyperforge daemon binary. Prefer explicit $HF_BIN (tests
 # can override). Try the canonical `hyperforge` name first (the v5
 # default since V5PARITY-32 / 5.0.0); fall back to `hyperforge-v5` for
@@ -106,13 +62,13 @@ s.close()
     echo "$port"
 }
 
-# Wait until the daemon responds to a basic synapse query or the deadline
+# Wait until the daemon responds to a basic Axon query or the deadline
 # passes. Returns 0 on ready, 1 on timeout.
 __hf_wait_ready() {
     local port="$1"
     local deadline=$(( $(date +%s) + 15 ))
     while (( $(date +%s) < deadline )); do
-        if synapse -P "$port" --json lforge-v5 hyperforge status >/dev/null 2>&1; then
+        if "$__HF_AXON_BIN" -P "$port" -j hyperforge status >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -135,8 +91,8 @@ hf_spawn() {
     export HF_PORT HF_CONFIG
     __HF_TRACK_TMP="${__HF_TRACK_TMP:-} $HF_CONFIG"
 
-    # Pre-load synapse cache by launching and waiting.
-    "$bin" --port "$HF_PORT" --config-dir "$HF_CONFIG" \
+    # Pre-load Axon cache by launching and waiting.
+    "$bin" --port "$HF_PORT" --config-dir "$HF_CONFIG" --state-dir "$HF_CONFIG/state" \
         >"$HF_CONFIG/.daemon.log" 2>&1 &
     HF_PID=$!
     export HF_PID
@@ -298,18 +254,8 @@ hf_load_fixture() {
     cp -a "$src/." "$HF_CONFIG/"
 }
 
-# Run `synapse -P $HF_PORT --json lforge-v5 hyperforge <args...>` and
-# emit the per-event content as NDJSON on stdout. Synapse's transport
-# wrapper (`{type: data, content: {...}}`) is unwrapped so callers can
-# match on content fields directly (e.g. `.type == "status"`).
-#
-# Special pseudo-method `__schema__` walks the activation tree and
-# emits one NDJSON event per node, shaped as:
-#   {path, activation, methods: [names...], children: [names...]}
-#
-# Synapse CLI errors (e.g. "Command not found") are converted into
-# `{type: "error", message: ...}` events so scripts can assert on
-# `.type == "error"` without dealing with transport plumbing.
+# Tests use key=value shorthand and assert on both streamed events and
+# structured terminal diagnostics. Preserve the real command exit in Axon.
 hf_cmd() {
     if [[ -z "${HF_PORT:-}" ]]; then
         echo "hf_cmd: \$HF_PORT not set; call hf_spawn first" >&2
@@ -321,7 +267,7 @@ hf_cmd() {
     fi
 
     # Translate ticket-flavoured `key=value` positional args into the
-    # `--key value` form synapse expects. A leading path segment (non-
+    # `--key value` form Axon expects. A leading path segment (non-
     # `=` arg) stays as-is; once we hit the first `key=value` pair we
     # switch to flag mode for every arg thereafter. Args that already
     # start with `--` pass through unchanged.
@@ -341,51 +287,28 @@ hf_cmd() {
         fi
     done
 
-    local raw rc
-    raw="$(synapse -P "$HF_PORT" --json lforge-v5 hyperforge "${translated[@]}" 2>&1)"
-    rc=$?
-
-    # Unwrap NDJSON events. Non-JSON lines (CLI errors, banners) are
-    # surfaced as a synthetic error event.
-    local any_json=0
+    local raw arg i
+    for i in "${!translated[@]}"; do
+        case "${translated[i]}" in
+          --private|--protected) translated[i]="--is-${translated[i]#--}";;
+          --import) translated[i]="--import-repos";;
+          --*) translated[i]="${translated[i]//_/-}";;
+        esac
+    done
+    raw="$("$__HF_AXON_BIN" -P "$HF_PORT" -j hyperforge "${translated[@]}" 2>&1)" || :
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        if printf '%s' "$line" | jq -e . >/dev/null 2>&1; then
-            any_json=1
-            # `data` events carry `.content` payloads; others pass
-            # through (terminal `done`, errors from the transport).
-            printf '%s' "$line" | jq -c '
-                if .type == "data" and (.content // null) != null then
-                    .content
-                elif .type == "error" then
-                    {type: "error", message: (.message // .error // "unknown error")}
-                elif .type == "done" then
-                    empty
-                else
-                    .
-                end
-            '
+        if ! jq -c '
+            if .type then .
+            elif .data.errors then .data.errors[]
+            elif .data.type then .data
+            else {type:"error",code:.code,message:.message} end
+        ' <<<"$line" 2>/dev/null; then
+            jq -cn --arg m "$line" '{type:"error",message:$m}'
         fi
     done <<<"$raw"
-
-    if (( any_json == 0 )) || (( rc != 0 )); then
-        # Surface text-only output (e.g. "Command not found at ..." from
-        # synapse) as an error event. Strip ANSI escapes for legibility.
-        local cleaned
-        cleaned="$(printf '%s' "$raw" | sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g')"
-        printf '%s\n' "$(jq -cn --arg m "$cleaned" '{type:"error",message:$m}')"
-        return 0
-    fi
-    return 0
 }
 
-# Walk the activation tree via `synapse -s` and emit one NDJSON event
-# per node with {path, activation, methods: [names], children: [names]}.
-#
-# The activation struct name is derived by the name-convention map below:
-# root → HyperforgeService, orgs → OrgsService, repos → ReposService,
-# workspaces → WorkspacesService. This is an internal harness decision; the
-# wire contract is namespace presence + method/child names.
 __hf_activation_name() {
     case "$1" in
         "") echo "HyperforgeService" ;;
@@ -399,33 +322,14 @@ __hf_activation_name() {
 __hf_emit_schema_for() {
     local child_seg="$1"  # "" = root
     local schema_json
-    if [[ -z "$child_seg" ]]; then
-        schema_json="$(synapse -P "$HF_PORT" -s lforge-v5 hyperforge 2>&1)"
-    else
-        schema_json="$(synapse -P "$HF_PORT" -s lforge-v5 hyperforge "$child_seg" 2>&1)"
-    fi
-    if ! printf '%s' "$schema_json" | jq -e . >/dev/null 2>&1; then
-        return 1
-    fi
+    local -a path=()
+    if [[ -n "$child_seg" ]]; then path+=("$child_seg"); fi
+    schema_json="$("$__HF_AXON_BIN" -P "$HF_PORT" -j hyperforge "${path[@]}" schema)"
     local activation
     activation="$(__hf_activation_name "$child_seg")"
-    # Emit a node event; method names come from `methods[].name`, child
-    # names come from `children[].namespace`. Wire-artifact filters:
-    # 1. The `schema` method is auto-injected by plexus-macros on every
-    #    activation and isn't part of the v5 contract.
-    # 2. `#[plexus_macros::child]` accessors surface in `methods[]` as
-    #    well as `children[]`. Suppress names that appear in both so
-    #    the "method count" reflects only true RPC methods.
-    # 3. Names starting with `_` are internal placeholders V5CORE-6/7/8
-    #    use to satisfy the macro's "at least one method" requirement.
-    # 4. `resolve_secret` is the V5CORE-4 test-scoped method — the
-    #    ticket explicitly scopes it to tests, so it's excluded from
-    #    the V5CORE-5 "root has exactly one method" count. V5CORE-4's
-    #    own assertion invokes it by name (not by count) so filtering
-    #    here is safe.
     printf '%s' "$schema_json" | jq -c --arg path "$child_seg" --arg act "$activation" '
         . as $root |
-        ([(.children // [])[] | .namespace]) as $child_ns |
+        ([(.children // [])[] | .name]) as $child_ns |
         {
             path: $path,
             activation: $act,
@@ -436,13 +340,13 @@ __hf_emit_schema_for() {
                                and (startswith("_") | not)
                                and ((. as $n | $child_ns | index($n)) | not))],
             children: [(.children // [])[]
-                       | (.namespace // "")
+                       | (.name // "")
                        | select(. != "")]
         }
     '
     # Recurse into declared children.
     local kids
-    kids="$(printf '%s' "$schema_json" | jq -r '[(.children // [])[] | (.namespace // "")] | .[]')"
+    kids="$(printf '%s' "$schema_json" | jq -r '[(.children // [])[] | select(.keys == null or .keys == []) | (.name // "")] | .[]')"
     while IFS= read -r kid; do
         [[ -z "$kid" ]] && continue
         __hf_emit_schema_for "$kid"
@@ -460,29 +364,15 @@ __hf_emit_schema() {
 
 # Invoke `<child>.<method>` and pass its NDJSON event stream through.
 # Used only from `__hf_emit_schema` to surface capability events that
-# aren't part of the synapse `-s` tree.
+# aren't part of the Axon `-s` tree.
 __hf_emit_capability_probe() {
     local child="$1"
     local method="$2"
     if [[ -z "${HF_PORT:-}" ]]; then
         return 0
     fi
-    local raw
-    raw="$(synapse -P "$HF_PORT" --json lforge-v5 hyperforge "$child" "$method" 2>&1)"
-    while IFS= read -r line; do
-        [[ -z "$line" ]] && continue
-        if printf '%s' "$line" | jq -e . >/dev/null 2>&1; then
-            printf '%s' "$line" | jq -c '
-                if .type == "data" and (.content // null) != null then
-                    .content
-                elif .type == "done" then
-                    empty
-                else
-                    .
-                end
-            '
-        fi
-    done <<<"$raw"
+    hf_cmd "$child" "$method"
+
 }
 
 # Store `<value>` under the `<path>` portion of `<secret_ref>` in
@@ -549,7 +439,7 @@ hf_assert_event() {
             break
         fi
     done <"$tmp"
-    # Fallback: if the stream is plain text (e.g. `synapse list` output
+    # Fallback: if the stream is plain text (e.g. `Axon list` output
     # which is human-readable, not NDJSON), match on string literals
     # extracted from the filter. This keeps the contract's "stream of
     # events" metaphor workable for both JSON and text inputs — tests

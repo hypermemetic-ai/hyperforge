@@ -12,7 +12,7 @@ use std::process::Command;
 
 use futures::StreamExt;
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "hf26-fake-token-not-real";
@@ -198,18 +198,7 @@ fn fixture(extra: impl FnOnce(&Path) -> Vec<&'static str>) -> Fx {
 
 impl Fx {
     async fn call(&self, method: &str, params: Value) -> Vec<Value> {
-        let mut stream = self
-            .service
-            .call(method, params, None, None)
-            .await
-            .unwrap_or_else(|e| panic!("{method}: {e:?}"));
-        let mut out = Vec::new();
-        while let Some(item) = stream.next().await {
-            if let PlexusStreamItem::Data { content, .. } = item {
-                out.push(content.into_value());
-            }
-        }
-        out
+        support::events(&self.service, method, params).collect().await
     }
 
     fn tool_log(&self) -> String {

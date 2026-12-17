@@ -17,10 +17,8 @@ hf_spawn
 hf_load_fixture minimal_org
 hf_cmd orgs set_credential org=demo key=secrets://gh-token credential_type=token >/dev/null
 out=$(hf_cmd orgs set_credential org=demo key=secrets://gh-token credential_type=token)
-# Caller must be able to distinguish add from replace on the success event.
-# We do not pin the exact field name; assert the event stream contains a token
-# discriminating "replaced" vs "added" somewhere.
-echo "$out" | jq -e 'select(.type != null) | .. | strings | test("replace"; "i")' >/dev/null
+# Assert the event discriminator independently of JSON property order.
+echo "$out" | hf_assert_event '.type == "credential_replaced"'
 detail=$(hf_cmd orgs get org=demo)
 echo "$detail" | hf_assert_event '.type == "org_detail" and (.credentials | length == 1)'
 hf_teardown

@@ -1,29 +1,25 @@
 //! hyperforge: the daemon binary.
 //!
-//! Serves one `HyperforgeService` to Layers and Synapse over the same
+//! Serves one `HyperforgeService` over Layers on a
 //! loopback WebSocket on `--port` (default 44104).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::Parser;
-use plexus_core::plexus::DynamicHub as DynamicService;
-use plexus_transport::TransportServer;
 
 use hyperforge::v5::service::HyperforgeService;
 
 /// CLI arguments for the hyperforge daemon.
 #[derive(Parser, Debug)]
 #[command(name = "hyperforge")]
-#[command(about = "Hyperforge daemon — Plexus Layers and Synapse on --port")]
+#[command(about = "Hyperforge daemon — Plexus Layers on --port")]
 struct Args {
     /// Port for the WebSocket server. Defaults to 44104 (CONTRACTS D1).
     #[arg(short, long, default_value = "44104")]
     port: u16,
 
-    /// Send the Layers hello immediately for clients that wait before opening
-    /// a call. Disables Synapse on this instance.
-    #[arg(long)]
+    /// Retained for older launchers. The daemon always speaks Layers.
+    #[arg(long, hide = true)]
     layers_only: bool,
 
     /// Config directory. Defaults to `~/.config/hyperforge/`. Created if
@@ -39,11 +35,10 @@ struct Args {
 }
 
 fn default_config_dir() -> PathBuf {
-    dirs::config_dir()
-        .map_or_else(
-            || PathBuf::from("/tmp/hyperforge"),
-            |c| c.join("hyperforge"),
-        )
+    dirs::config_dir().map_or_else(
+        || PathBuf::from("/tmp/hyperforge"),
+        |c| c.join("hyperforge"),
+    )
 }
 
 fn default_state_dir(config_dir: &std::path::Path) -> PathBuf {
@@ -92,10 +87,7 @@ async fn main() -> anyhow::Result<()> {
     match std::net::TcpListener::bind(("127.0.0.1", args.port)) {
         Ok(l) => drop(l),
         Err(e) => {
-            eprintln!(
-                "hyperforge-v5: failed to bind port {}: {e}",
-                args.port
-            );
+            eprintln!("hyperforge-v5: failed to bind port {}: {e}", args.port);
             std::process::exit(1);
         }
     }
@@ -124,41 +116,11 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(1);
     }
 
-    // Open the CI store only once. Both entry points share the same state.
-    let service = HyperforgeService::with_state_dir(config_dir.clone(), &state_dir);
-    let lforge = Arc::new(DynamicService::new("lforge-v5").register(service));
-    let layers = hyperforge::layers::hooks(lforge.clone(), args.layers_only).await?;
-
-    tracing::info!(
-        port = args.port,
-        layers_only = args.layers_only,
-        config_dir = %config_dir.display(),
-        state_dir = %state_dir.display(),
-        "hyperforge-v5 starting"
-    );
-
-    let rpc_converter = |arc: Arc<DynamicService>| {
-        DynamicService::arc_into_rpc_module(arc)
-            .map_err(|e| anyhow::anyhow!("Failed to create RPC module: {e}"))
-    };
-
-    let server = TransportServer::builder(lforge, rpc_converter)
-        .with_websocket(args.port)
-        .with_hooks(layers)
-        // HYPERFORGE-65: no page has business here — a browser applies no
-        // same-origin rule to a WebSocket. An empty list would admit every
-        // origin; this one matches none, while a client with no `Origin`
-        // (synapse, the tools) proceeds. And only this port's loopback
-        // names: a name rebound to 127.0.0.1 is refused 421.
-        .with_allowed_origins(["https://no-browser.invalid"])
-        .with_allowed_hosts(plexus_transport::host::loopback_hosts(args.port))
-        // HYPERFORGE-45: synapse reaches this daemon by port; no registry.
-        .without_registry()
-        .build()
-        .await?;
-
+    let service = HyperforgeService::with_state_dir(config_dir, &state_dir);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await?;
+    tracing::info!(port = args.port, "Hyperforge serving Plexus Layers");
     tokio::select! {
-        res = server.serve() => res,
-        _ = tokio::signal::ctrl_c() => Ok(()),
+        result = hyperforge::layers::listen(listener, service) => result,
+        result = tokio::signal::ctrl_c() => Ok(result?),
     }
 }

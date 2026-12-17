@@ -410,19 +410,13 @@ fn containing_workspace(
     })
 }
 
-#[plexus_macros::activation(
-    trait = "BuildApi",
-    methods = marked,
-    namespace = "build",
-    description = "v5 build/release/dist wire surface (V5PARITY-9/10/11)",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(BuildEvent)]
 impl BuildService {
     // ==================================================================
     // V5PARITY-9: manifest.
     // ==================================================================
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn unify(
         &self,
         name: String,
@@ -443,7 +437,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn analyze(
         &self,
         name: String,
@@ -468,7 +462,7 @@ impl BuildService {
     /// Removed name: v4's `build validate` ran Docker validation, and v5
     /// never did. Refuses, naming `build check_manifests` (manifest parse)
     /// and `ci` (pipelines).
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Ignored: the method is renamed",
         level = "Ignored: v4 flag"
     ))]
@@ -487,7 +481,7 @@ impl BuildService {
     /// Removed name: v4's `build run` ran the `[ci]` runners, v5's ran a
     /// shell command. Refuses, naming `build foreach` (shell command per
     /// member) and `ci` (pipelines).
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Ignored: the method is renamed",
         cmd = "Ignored: the method is renamed",
         level = "Ignored: v4 flag"
@@ -511,7 +505,7 @@ impl BuildService {
     /// `package.json` or `pyproject.toml`. A member with none of these holds
     /// no package and is skipped, not failed. Builds nothing and runs no
     /// container: a quick manifest check.
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn check_manifests(
         &self,
         name: String,
@@ -559,7 +553,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn detect_name_mismatches(
         &self,
         name: String,
@@ -583,7 +577,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         from_ref = "Git ref to diff from (with to_ref: the manifests' diff between two refs)",
         to_ref = "Git ref to diff to",
@@ -648,7 +642,7 @@ impl BuildService {
     // Local cross-repo work, with no path dependency committed.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         path = "Checkout that uses the local crates",
         include = "Crates to use from their sibling checkouts (globs on crate names)",
@@ -669,7 +663,7 @@ impl BuildService {
         from_task(move |tx| crate::v5::build::chain_ops::link(tx, repos, PathBuf::from(path), include, exclude.unwrap_or_default())).boxed()
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory; its origin names the forge (GitHub or Codeberg)",
         tag = "Tag of the release, already on the forge",
         files = "Files to attach, named on the release by their file names",
@@ -732,7 +726,7 @@ impl BuildService {
         })
     }
 
-    #[plexus_macros::method(params(path = "Checkout to return to published crates"))]
+    #[operation(params(path = "Checkout to return to published crates"))]
     pub async fn unlink(&self, path: String) -> impl Stream<Item = BuildEvent> + Send + 'static {
         from_task(move |tx| crate::v5::build::chain_ops::unlink(tx, PathBuf::from(path)))
     }
@@ -741,7 +735,7 @@ impl BuildService {
     // V5PARITY-10: release.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name (one repo's root Cargo.toml; leave out with include)",
         name = "Repo name, or with include the workspace name",
         bump = "major | minor | patch (ignored if --to is set)",
@@ -852,7 +846,7 @@ impl BuildService {
     }
 
     /// Offline Cargo dependency order and conditional local version edits.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         include = "Cargo packages to inspect, including private packages (globs, default all)",
         exclude = "Packages to leave out (globs)",
@@ -879,7 +873,7 @@ impl BuildService {
     }
 
     /// Inspect a workspace release from a new connection, including its retry time in UTC.
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn publish_status(&self, name: String) -> impl Stream<Item = BuildEvent> + Send + 'static {
         let root = self.state_dir.join("publish");
         futures::stream::once(async move {
@@ -889,7 +883,7 @@ impl BuildService {
     }
 
     /// Request a stop between uploads. An upload already in flight finishes its confirmation and pin updates.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         run = "Active run id from build publish_status"
     ))]
@@ -901,7 +895,7 @@ impl BuildService {
         })
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name (one repo, as before; leave out to publish a crate chain)",
         name = "Repo name, or without org the workspace name",
         channel = "crates.io | npm | pypi | hackage (one repo only; a repo with a .cabal file and no Cargo.toml defaults to hackage)",
@@ -1076,7 +1070,7 @@ impl BuildService {
     /// the tag, then optionally attach files to the forge release and
     /// publish to a registry. Planned only unless `execute`. It does not
     /// build binaries: build them first and pass them as `assets`.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         bump = "major | minor | patch",
@@ -1177,7 +1171,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         execute = "Bump, commit and tag every member, unpushed; without it each is planned and nothing is written (default false)"
     ))]
@@ -1235,7 +1229,7 @@ impl BuildService {
     // V5PARITY-11: dist + exec.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name"
     ))]
@@ -1260,7 +1254,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(path = "Repo checkout directory"))]
+    #[operation(params(path = "Repo checkout directory"))]
     pub async fn binstall_init(
         &self,
         path: String,
@@ -1278,7 +1272,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         tap = "Homebrew tap (user/homebrew-tap)",
@@ -1322,7 +1316,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn dist_init(
         &self,
         name: String,
@@ -1345,7 +1339,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn dist_show(
         &self,
         name: String,
@@ -1371,7 +1365,7 @@ impl BuildService {
     /// Run one shell command in every member's checkout, in turn, and
     /// report each exit code and output. It does not read `[ci]` runners:
     /// pipelines are `ci`'s.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         cmd = "Shell command to run in each member's checkout"
     ))]
@@ -1413,7 +1407,7 @@ impl BuildService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         cmd = "Shell command to run in the repo's checkout"

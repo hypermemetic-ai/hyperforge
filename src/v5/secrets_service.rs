@@ -54,16 +54,10 @@ impl SecretsService {
     }
 }
 
-#[plexus_macros::activation(
-    trait = "SecretsApi",
-    methods = marked,
-    namespace = "secrets",
-    description = "v5 secret store wire surface (V5PARITY-7)",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(SecretsEvent)]
 impl SecretsService {
     /// Write or replace a secret. Returns the key + masked length.
-    #[plexus_macros::method(params(
+    #[operation(params(
         key = "secrets://<path> reference",
         value = "Plaintext to store (masked in events)"
     ))]
@@ -99,7 +93,7 @@ impl SecretsService {
     }
 
     /// Stream every stored ref (keys only — values never leave disk).
-    #[plexus_macros::method]
+    #[operation]
     pub async fn list_refs(&self) -> impl Stream<Item = SecretsEvent> + Send + 'static {
         let store = YamlSecretStore::new(&self.config_dir);
         stream! {
@@ -125,7 +119,7 @@ impl SecretsService {
     }
 
     /// Remove a secret. Idempotent — `existed: false` if it wasn't there.
-    #[plexus_macros::method(params(key = "secrets://<path> reference"))]
+    #[operation(params(key = "secrets://<path> reference"))]
     pub async fn delete(
         &self,
         key: String,

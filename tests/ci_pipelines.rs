@@ -3,25 +3,15 @@
 //! A temp repo declares a two-stage pipeline (an auto `build` writing
 //! `image=x`, a manual `deploy` echoing `$IMAGE`) and one whose build forgets
 //! its output. Everything goes through `HyperforgeService` by dotted method path,
-//! as synapse sends it: `ci.add`, `ci.<pipeline>.start`, `….trigger`, ….
+//! through a native Layers connection with a keyed pipeline child.
 
 use futures::StreamExt;
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 
 async fn call(service: &HyperforgeService, method: &str, params: Value) -> Vec<Value> {
-    let mut stream = service
-        .call(method, params, None, None)
-        .await
-        .unwrap_or_else(|e| panic!("{method}: {e:?}"));
-    let mut out = Vec::new();
-    while let Some(item) = stream.next().await {
-        if let PlexusStreamItem::Data { content, .. } = item {
-            out.push(content.into_value());
-        }
-    }
-    out
+    support::events(service, method, params).collect().await
 }
 
 fn of_type<'a>(events: &'a [Value], ty: &str) -> Vec<&'a Value> {
@@ -97,11 +87,11 @@ async fn disconnect_after_acknowledgement_keeps_the_driver_running() {
         ("ci.app.start", json!({}), "run_started", "build"),
         ("ci.app.trigger", json!({"run": 1, "stage": "deploy"}), "triggered", "deploy"),
     ] {
-        let mut events = service.call(method, params, None, None).await.unwrap();
-        let Some(PlexusStreamItem::Data { content, .. }) = events.next().await else {
+        let mut events = support::events(&service, method, params);
+        let Some(content) = events.next().await else {
             panic!("missing {acknowledgement}");
         };
-        assert_eq!(content.into_value()["type"], acknowledgement);
+        assert_eq!(content["type"], acknowledgement);
         drop(events);
         timeout(Duration::from_secs(5), async {
             loop {
@@ -229,11 +219,12 @@ async fn pipelines_appear_as_children_of_ci() {
     let service = HyperforgeService::new(config.path().to_path_buf());
     call(&service, "ci.add", json!({ "path": repo.path() })).await;
 
-    let root = service.plugin_schema();
+    let root = call(&service, "schema", json!({})).await;
     let root = serde_json::to_value(&root).unwrap();
     assert!(root.to_string().contains("\"ci\""), "{root}");
 
-    let schema = call(&service, "ci.schema", json!({})).await;
+    let mut schema = call(&service, "ci.schema", json!({})).await;
+    schema.extend(call(&service, "ci.pipelines", json!({})).await);
     let text = serde_json::to_string(&schema).unwrap();
     for name in ["app", "forgetful", "slow", "pipelines", "add", "remove"] {
         assert!(text.contains(&format!("\"{name}\"")), "{name} missing from {text}");
@@ -272,8 +263,8 @@ async fn add_refuses_a_bad_file_and_a_taken_name() {
 }
 
 #[tokio::test]
-async fn a_kebab_name_is_reached_as_synapse_sends_it() {
-    // synapse turns `ci menger-app describe` into `ci.menger_app.describe`.
+async fn a_kebab_name_accepts_its_historical_underscore_key() {
+    // Existing scripts may still supply an underscore key for a hyphenated pipeline.
     let config = tempfile::tempdir().unwrap();
     let service = HyperforgeService::new(config.path().to_path_buf());
     let repo = repo_with(

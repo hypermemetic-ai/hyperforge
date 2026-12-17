@@ -1,135 +1,90 @@
-//! Select the protocol once, after the transport admits the upgrade.
-//! JSON-RPC messages start with an object (or a batch of objects). Layers
-//! uses arrays starting with a numeric call ID. Pings stay in the transport.
-use std::io;
-use std::sync::{Arc, OnceLock};
-
-use futures::{sink, stream};
+//! Loopback only. Refuse browser origins and DNS rebinding before Layers
+//! receives the socket. Do not discard frames already read during upgrade.
+use super::{Catalog, HyperforgeService};
+use futures::{SinkExt, StreamExt};
 use plexus::{bytes::Bytes, Channel};
-use plexus_transport::{websocket::Connection, ConnectionHook, Hooks, Outbound, SocketLimits};
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use std::{io, sync::Arc, time::Duration};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{
+    accept_hdr_async_with_config,
+    tungstenite::{
+        handshake::server::{ErrorResponse, Request, Response},
+        protocol::WebSocketConfig,
+        Message,
+    },
+};
 
-use super::Catalog;
+fn denied(code: u16) -> ErrorResponse {
+    Response::builder()
+        .status(code)
+        .body(None)
+        .expect("fixed HTTP status")
+}
 
-pub(super) fn hooks(catalog: Arc<Catalog>, layers_only: bool) -> Hooks {
-    Hooks::new(move |conn, _| {
-        let socket = Socket {
-            conn: conn.clone(),
-            catalog: catalog.clone(),
-            layers: OnceLock::new(),
+pub async fn listen(listener: TcpListener, service: HyperforgeService) -> anyhow::Result<()> {
+    let port = listener.local_addr()?.port();
+    anyhow::ensure!(
+        listener.local_addr()?.ip().is_loopback(),
+        "loopback required"
+    );
+    let catalog = Arc::new(Catalog::new(&service)?);
+    catalog.server()?;
+    let slots = Arc::new(tokio::sync::Semaphore::new(256));
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
         };
-        if layers_only {
-            socket.layers.get_or_init(|| Some(socket.open()));
-        }
-        Some(Arc::new(socket))
-    })
-}
-
-struct Socket {
-    conn: Arc<Connection>,
-    catalog: Arc<Catalog>,
-    layers: OnceLock<Option<Ingress>>,
-}
-
-// Bound both the number and the total size of pending frames. This leaves
-// room for bursts of small credits without queuing a full-size message per slot.
-struct Ingress {
-    tx: mpsc::Sender<(Bytes, OwnedSemaphorePermit)>,
-    budget: Arc<Semaphore>,
-}
-
-impl Ingress {
-    fn enqueue(&self, frame: &[u8]) -> Option<()> {
-        let size = u32::try_from(frame.len()).ok()?;
-        let permit = self.budget.clone().try_acquire_many_owned(size).ok()?;
-        self.tx
-            .try_send((Bytes::copy_from_slice(frame), permit))
-            .ok()
-    }
-}
-
-impl ConnectionHook for Socket {
-    fn on_frame(&self, frame: &[u8]) -> bool {
-        let Some(inbound) = self
-            .layers
-            .get_or_init(|| is_layers(frame).then(|| self.open()))
-        else {
-            return false;
-        };
-        // The hook runs on the transport reader. It must never wait for
-        // space or silently drop a credit, cancellation or opening frame.
-        if inbound.enqueue(frame).is_none() {
-            self.conn.close();
-        }
-        true
-    }
-
-    fn on_close(&self) {
-        self.conn.close();
-    }
-}
-
-fn is_layers(frame: &[u8]) -> bool {
-    let mut bytes = frame.iter().filter(|b| !b.is_ascii_whitespace());
-    bytes.next() == Some(&b'[') && bytes.next().is_some_and(u8::is_ascii_digit)
-}
-
-impl Socket {
-    fn open(&self) -> Ingress {
-        let limits = SocketLimits::default();
-        let (tx, rx) = mpsc::channel(limits.queue);
-        let catalog = self.catalog.clone();
-        let conn = self.conn.clone();
+        let catalog = catalog.clone();
         tokio::spawn(async move {
-            if let Some(writer) = conn.writer() {
-                let send = sink::unfold(writer, |writer, frame: Bytes| async move {
-                    let text = String::from_utf8(frame.into())
-                        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-                    writer
-                        .send(Outbound::Text(text))
-                        .await
-                        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                    Ok(writer)
-                });
-                let receive = stream::unfold(rx, |mut rx| async move {
-                    rx.recv().await.map(|(frame, _permit)| (Ok(frame), rx))
-                });
-                match catalog.server(conn.calls().clone()) {
-                    Ok(server) => tokio::select! {
-                        _ = conn.closed() => {},
-                        result = server.serve(Channel::new(send, receive)) => {
-                            if let Err(e) = result {
-                                tracing::debug!(kind = ?e.kind(), "Layers connection ended");
-                            }
-                        }
-                    },
-                    Err(e) => tracing::error!("could not serve Layers: {e}"),
+            let _permit = permit;
+            let admit = move |req: &Request, res: Response| {
+                if req.headers().contains_key("origin") {
+                    return Err(denied(403));
                 }
+                let mut hosts = req.headers().get_all("host").iter();
+                let host = hosts.next().and_then(|h| h.to_str().ok()).unwrap_or("");
+                if hosts.next().is_some()
+                    || ![format!("127.0.0.1:{port}"), format!("localhost:{port}")]
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(host))
+                {
+                    return Err(denied(421));
+                }
+                Ok(res)
+            };
+            let config = WebSocketConfig::default()
+                .max_message_size(Some(16 << 20))
+                .max_frame_size(Some(16 << 20))
+                .write_buffer_size(0);
+            let upgrade = accept_hdr_async_with_config(stream, admit, Some(config));
+            let Ok(Ok(socket)) = tokio::time::timeout(Duration::from_secs(10), upgrade).await
+            else {
+                return;
+            };
+            let (sender, receiver) = socket.split();
+            let send = sender
+                .sink_map_err(io::Error::other)
+                .with(|bytes: Bytes| async move {
+                    let text = String::from_utf8(bytes.into()).map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(Message::Text(text.into()))
+                });
+            let receive = receiver
+                .take_while(|m| futures::future::ready(!matches!(m, Ok(Message::Close(_)))))
+                .filter_map(|m| async move {
+                    match m {
+                        Ok(Message::Text(t)) => Some(Ok(Bytes::from(t.to_string()))),
+                        Ok(Message::Ping(_) | Message::Pong(_)) => None,
+                        Ok(_) => Some(Err(io::ErrorKind::InvalidData.into())),
+                        Err(e) => Some(Err(io::Error::other(e))),
+                    }
+                });
+            match catalog.server() {
+                Ok(server) => {
+                    let _ = server.serve(Channel::new(send, receive)).await;
+                }
+                Err(error) => tracing::error!(%error,"Layers registration failed"),
             }
-            conn.close();
         });
-        Ingress {
-            tx,
-            budget: Arc::new(Semaphore::new(limits.max_message_size)),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_numeric_arrays_select_layers() {
-        for native in [
-            br#"[1,1,["hyperforge._hash"]]"#.as_slice(),
-            b" \n[ 12,6,1]",
-            b"[0,0,{}]",
-        ] {
-            assert!(is_layers(native));
-        }
-        for legacy in [br#"{"id":1}"#.as_slice(), br#" [ {"id":1} ]"#, b"[]", b""] {
-            assert!(!is_layers(legacy));
-        }
     }
 }

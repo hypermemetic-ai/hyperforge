@@ -1169,19 +1169,13 @@ fn doctor_apply(
 // ---------------------------------------------------------------------
 
 /// Repos CRUD + `ForgePort` surface.
-#[plexus_macros::activation(
-    trait = "ReposApi",
-    methods = marked,
-    namespace = "repos",
-    description = "Repos CRUD + ForgePort",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(RepoEvent)]
 impl ReposService {
     /// V5REPOS-2 / V5PROV-2 capability surface: announces the four D3
     /// fields, the five original error classes plus `conflict` and
     /// `unsupported_visibility`, and the seven trait method names
     /// (four metadata + three lifecycle).
-    #[plexus_macros::method]
+    #[operation]
     pub async fn forge_port_schema(
         &self,
     ) -> impl Stream<Item = RepoEvent> + Send + 'static {
@@ -1220,7 +1214,7 @@ impl ReposService {
     }
 
     /// V5REPOS-3: stream one `RepoSummary` per repo in the org.
-    #[plexus_macros::method(params(org = "Org name"))]
+    #[operation(params(org = "Org name"))]
     pub async fn list(&self, org: String) -> impl Stream<Item = RepoEvent> + Send + 'static {
         let config_dir: Result<PathBuf, String> = Ok(self.config_dir.clone());
         stream! {
@@ -1254,7 +1248,7 @@ impl ReposService {
     }
 
     /// V5REPOS-4: full `RepoDetail` including derived providers.
-    #[plexus_macros::method(params(org = "Org name", name = "Repo name"))]
+    #[operation(params(org = "Org name", name = "Repo name"))]
     pub async fn get(
         &self,
         org: String,
@@ -1304,7 +1298,7 @@ impl ReposService {
     /// When `create_remote=false` (default), the method is backward
     /// compatible with V5REPOS-5 and emits `repo_detail` + `repo_added`
     /// after writing the local entry (no forge contact).
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         remotes = "JSON array of remotes",
@@ -1537,7 +1531,7 @@ impl ReposService {
 
     /// V5REPOS-6: drop the entry. `delete_remote=true` calls the
     /// adapter(s) first — any adapter failure aborts and leaves local.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         delete_remote = "Forge-side delete (default false)",
@@ -1610,7 +1604,7 @@ impl ReposService {
     }
 
     /// V5REPOS-7: append a remote.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         remote = "JSON remote object",
@@ -1679,7 +1673,7 @@ impl ReposService {
     }
 
     /// V5REPOS-8: drop a remote by URL.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         url = "Remote URL to drop",
@@ -1751,7 +1745,7 @@ impl ReposService {
     /// HYPE-6: with `heal`, additionally resolve the repo's canonical owner
     /// on the forge and, on real divergence, repair it through the
     /// provider-scoped `migrate_one` (report + act); `dry_run` previews.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         remote = "Optional remote URL to limit scope",
@@ -1849,7 +1843,7 @@ impl ReposService {
     }
 
     /// V5REPOS-14: sequential per-remote metadata write per D4.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         remote = "Optional single-remote scope",
@@ -1998,7 +1992,7 @@ impl ReposService {
     // V5LIFECYCLE-6: repos.delete — soft (privatize + mark dismissed).
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         dry_run = "Preview without writing"
@@ -2112,7 +2106,7 @@ impl ReposService {
     // V5LIFECYCLE-7: repos.purge — hard-delete, gated on dismissed.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         dry_run = "Preview without writing"
@@ -2210,7 +2204,7 @@ impl ReposService {
     // V5LIFECYCLE-8: repos.protect — toggle protection bit.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         protected = "Target state",
@@ -2262,7 +2256,7 @@ impl ReposService {
     // V5LIFECYCLE-9: repos.init — write .hyperforge/config.toml.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         target_path = "Repo checkout directory (note: named target_path to avoid synapse's path-autoexpansion)",
         org = "Owning org",
         repo_name = "Repo identifier",
@@ -2348,7 +2342,7 @@ impl ReposService {
     // V5PARITY-2: repos.import — walk a forge and register missing repos.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         forge = "Optional provider filter (github|codeberg|gitlab); default = org's declared forge",
         dry_run = "Preview without writing"
@@ -2449,7 +2443,7 @@ impl ReposService {
     // V5PARITY-3: git transport methods.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         dest = "Destination directory (must not exist)"
@@ -2527,7 +2521,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory",
         remote = "Optional remote name (default: all remotes)"
     ))]
@@ -2557,7 +2551,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory",
         remote = "Remote name (default: origin)",
         branch = "Branch (default: current)"
@@ -2600,7 +2594,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory",
         remote = "Remote name (default: origin)",
         branch = "Branch (default: current)"
@@ -2638,7 +2632,7 @@ impl ReposService {
     /// `refs/tags/<tag>` and no other ref, never forced. Planned unless
     /// `execute`. A name that is no tag in the checkout refuses the whole
     /// call; a tag the remote holds at another commit is `rejected` and left.
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory",
         tags = "Tags to push, by name",
         remote = "Remote name (default: origin)",
@@ -2680,7 +2674,7 @@ impl ReposService {
     /// HYPERFORGE-60: push branches and tags to every forge a repo is
     /// registered on (its org-yaml remotes), each with that forge's own
     /// credential. Dry run unless `execute`; never forced.
-    #[plexus_macros::method(params(
+    #[operation(params(
         workspace = "Workspace whose members to mirror (default: the configured default workspace)",
         org = "Org: with `name`, one repo; otherwise narrows the workspace",
         name = "Repo name: one repo, or narrows the workspace",
@@ -2900,7 +2894,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory, on the branch to propose",
         title = "Pull request title",
         body = "Pull request body",
@@ -2942,7 +2936,7 @@ impl ReposService {
 
     /// Fork repositories from one GitHub owner into an organization, and add
     /// each fork to that organization's repos here. Plans until `execute`.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "The org the repositories are forked from",
         to = "The org the forks are made in (registered here, on GitHub)",
         names = "Repositories to fork, comma-separated",
@@ -3021,7 +3015,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(path = "Repo checkout directory"))]
+    #[operation(params(path = "Repo checkout directory"))]
     pub async fn status(
         &self,
         path: String,
@@ -3053,7 +3047,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(path = "Repo checkout directory"))]
+    #[operation(params(path = "Repo checkout directory"))]
     pub async fn dirty(
         &self,
         path: String,
@@ -3072,7 +3066,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         transport = "ssh | https",
@@ -3136,7 +3130,7 @@ impl ReposService {
     // V5PARITY-6: rename / set_default_branch / set_archived.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Current repo name",
         new_name = "New repo name on forge AND in yaml"
@@ -3249,7 +3243,7 @@ impl ReposService {
     /// `org`, and retarget its remote URLs. The target org must already
     /// exist — this never creates it. The local `config.toml` is
     /// git-tracked, so it will show dirty afterwards; the caller commits.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Current org name",
         name = "Repo name",
         new_org = "Target org (must already be registered)",
@@ -3313,7 +3307,7 @@ impl ReposService {
     /// provider-scoped `migrate_one`. Read-only by default; `heal` previews
     /// the repair, and writes only with `--dry-run false`. Owner-aliases
     /// (HYPE-5) and owner case are reported clean.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org whose repos to check against the forge",
         name = "Optional single repo to limit scope",
         heal = "Repair divergences via migrate_one (default: report only)",
@@ -3388,7 +3382,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         branch = "Default branch"
@@ -3463,7 +3457,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         archived = "true to archive, false to unarchive"
@@ -3545,7 +3539,7 @@ impl ReposService {
     // reintroduce a second implementation.
     // ==================================================================
 
-    #[plexus_macros::method(params(path = "Repo checkout directory"))]
+    #[operation(params(path = "Repo checkout directory"))]
     pub async fn size(
         &self,
         path: String,
@@ -3566,7 +3560,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(path = "Repo checkout directory"))]
+    #[operation(params(path = "Repo checkout directory"))]
     pub async fn loc(
         &self,
         path: String,
@@ -3588,7 +3582,7 @@ impl ReposService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory",
         threshold = "Threshold in KB (default: 100)"
     ))]
@@ -3624,7 +3618,7 @@ impl ReposService {
     // V5PARITY-5: per-repo SSH key wiring.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Repo checkout directory",
         key = "Filesystem path to the SSH private key (~ expanded)",
         org = "Optional org to persist the key on (adds a ssh_key credential)",
@@ -3701,7 +3695,7 @@ impl ReposService {
     // V5PARITY-25: adopt an existing local checkout.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         target_path = "Path to an existing checkout (named target_path because synapse path-expands params named exactly 'path')",
         org = "Override the auto-derived org name (default: derived from origin URL via provider_map)",
         repo_name = "Override the auto-derived repo name (default: last URL segment minus .git)",
@@ -3847,7 +3841,7 @@ impl ReposService {
     // V5PARITY-34: sync .hyperforge/config.toml ↔ org yaml.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         target_path = "Path to the checkout (named target_path because synapse path-expands params named exactly 'path')",
         mode = "push (yaml → file) | pull (file → yaml; default)"
     ))]
@@ -3960,7 +3954,7 @@ impl ReposService {
     // V5PARITY-35: typed RPC for scoping a repo's forges.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         name = "Repo name",
         forges = "Comma-separated providers (github,codeberg,gitlab) | 'none' (= []) | 'unset' (= null)",
@@ -4031,7 +4025,7 @@ impl ReposService {
     // V5PARITY-36: typed retire/migrate across forges.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Source org name",
         name = "Source repo name",
         to = "Destination as <provider>/<org>[/<rename>] (e.g., codeberg/hyperslop)",

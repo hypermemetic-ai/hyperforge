@@ -1583,13 +1583,9 @@ dependencies = [
  "flate2",
  "futures",
  "git2",
- "jsonrpsee",
- "plexus-auth-core",
- "plexus-core",
+ "hyperforge-methods",
  "plexus-ir-json",
- "plexus-macros 0.7.0",
  "plexus-rpc",
- "plexus-transport",
  "reqwest",
  "schemars",
  "semver",
@@ -1628,6 +1624,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "hyperforge-methods"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -2743,6 +2747,23 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "plexus-legacy-layers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "futures",
+ "plexus-core",
+ "plexus-ir-json",
+ "plexus-rpc",
+ "plexus-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

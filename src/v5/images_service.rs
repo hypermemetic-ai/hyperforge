@@ -76,16 +76,10 @@ impl ImagesService {
     }
 }
 
-#[plexus_macros::activation(
-    trait = "ImagesApi",
-    methods = marked,
-    namespace = "images",
-    description = "Container images on an org's forge registry (ghcr.io, Codeberg)",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(ImagesEvent)]
 impl ImagesService {
     /// Every version of one image, with its tags and digest.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org (the registry owner)",
         name = "Image name (ghcr.io/<org>/<name>)",
         forge = "github | codeberg (default: the org's forge)",
@@ -124,7 +118,7 @@ impl ImagesService {
     }
 
     /// Every image the org has on its registry.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org (the registry owner)",
         forge = "github | codeberg (default: the org's forge)",
         filter = "Only images whose name contains this text"
@@ -160,7 +154,7 @@ impl ImagesService {
     }
 
     /// Build an image from a directory (or take one built here) and push it.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org (the registry owner)",
         name = "Image name (ghcr.io/<org>/<name>)",
         tag = "Tag to push",
@@ -231,7 +225,7 @@ impl ImagesService {
     }
 
     /// Delete the image version a tag (or `sha256:` digest) names.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org (the registry owner)",
         name = "Image name",
         tag = "Tag, or sha256: digest, of the version to delete",

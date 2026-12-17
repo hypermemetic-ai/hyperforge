@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use hyperforge::v5::ops::release_assets::{plan, Args, Forge};
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -330,14 +330,7 @@ codeberg/acme/token: wrong-secret
 
 async fn wire(config: &Path, params: Value) -> Vec<Value> {
     let service = HyperforgeService::new(config.to_path_buf());
-    let mut stream = service.call("build.release_asset", params, None, None).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        if let PlexusStreamItem::Data { content, .. } = item {
-            events.push(content.into_value());
-        }
-    }
-    events
+    support::events(&service, "build.release_asset", params).collect().await
 }
 
 #[tokio::test]

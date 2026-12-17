@@ -437,13 +437,7 @@ fn parse_repos_arg(raw: &Option<String>) -> Result<Vec<WorkspaceRepo>, String> {
 }
 
 /// Workspaces CRUD + reconcile + sync.
-#[plexus_macros::activation(
-    trait = "WorkspacesApi",
-    methods = marked,
-    namespace = "workspaces",
-    description = "Workspaces CRUD",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(WorkspacesEvent)]
 impl WorkspacesService {
     /// List every workspace declared under `$HF_CONFIG/workspaces/`.
     ///
@@ -451,7 +445,7 @@ impl WorkspacesService {
     /// ascending-name order. If `workspaces/` is absent the stream is
     /// empty (not an error). Parse failures surface as typed error
     /// events; other workspaces still stream.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn list(&self) -> impl Stream<Item = WorkspacesEvent> + Send + 'static {
         let ws_dir = self.config_dir.join("workspaces");
         stream! {
@@ -484,7 +478,7 @@ impl WorkspacesService {
     /// Emits a single `workspace_detail` event whose `repos` preserves
     /// the on-disk mix of string-form and object-form entries in
     /// source order. Missing workspace → typed not-found.
-    #[plexus_macros::method(params(name = "Workspace name to fetch"))]
+    #[operation(params(name = "Workspace name to fetch"))]
     pub async fn get(
         &self,
         name: String,
@@ -540,7 +534,7 @@ impl WorkspacesService {
     /// named to avoid synapse's path-expansion of a parameter named
     /// `path`. D7: `dry_run` defaults false; on dry runs no file is
     /// written but the same event is emitted. D8: writes are atomic.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "New workspace name (filename-safe)",
         ws_path = "Absolute path where clones will live (named ws_path to avoid synapse path-expansion)",
         repos = "JSON array of repo refs (strings or {ref,dir} objects); default []",
@@ -673,7 +667,7 @@ impl WorkspacesService {
     /// `dry_run: true` so the preview shape is stable). V5REPOS-13
     /// wires the real adapter path; post-V5REPOS this method picks it
     /// up without signature changes.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace to delete",
         delete_remote = "Cascade forge-side deletion for each member; default false",
         dry_run = "Preview without writing; default false",
@@ -755,7 +749,7 @@ impl WorkspacesService {
     /// the existing entry's shape) fail without a write. Pinned here:
     /// the canonical string form `<org>/<name>` — one forward slash
     /// separating two tokens, each rejecting `/`.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace to extend",
         repo_ref = "Repo ref in '<org>/<name>' form (or {org,name} object)",
         dry_run = "Preview without writing; default false",
@@ -875,7 +869,7 @@ impl WorkspacesService {
     /// drop the first match. Cascade events follow the same v1
     /// skeletal shape as `delete` — real adapter path lands in
     /// V5REPOS-13.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace to modify",
         repo_ref = "Repo ref in '<org>/<name>' form (or {org,name} object)",
         delete_remote = "Cascade forge-side deletion of the ref; default false",
@@ -985,7 +979,7 @@ impl WorkspacesService {
     /// atomically (D8) to reflect `renamed` + `removed`; the scan is
     /// strictly read-only — no filesystem mutation under the
     /// workspace path and no forge contact.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace to reconcile",
         dry_run = "Preview without writing; default false",
     ))]
@@ -1320,7 +1314,7 @@ impl WorkspacesService {
     /// `WorkspaceSyncReport`. Serial execution; failures per member
     /// are counted and continue (D6). Read-only against forges, org
     /// yamls, workspace yamls, and the on-disk workspace `path`.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         include_dismissed = "Include members with lifecycle: dismissed (default false)"
     ))]
@@ -1647,7 +1641,7 @@ impl WorkspacesService {
     // V5PARITY-2: workspaces.discover — FS scan → workspace yaml.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "Directory to scan for git checkouts",
         name = "Workspace name (defaults to path basename)",
         dry_run = "Preview without writing"
@@ -1815,7 +1809,7 @@ impl WorkspacesService {
     // `member_ctxs` defined below.
     // ==================================================================
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn clone(
         &self,
         name: String,
@@ -1848,7 +1842,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn fetch(
         &self,
         name: String,
@@ -1876,7 +1870,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn pull(
         &self,
         name: String,
@@ -1917,7 +1911,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn push(
         &self,
         name: String,
@@ -1945,7 +1939,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn status(
         &self,
         name: String,
@@ -1986,7 +1980,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         branch = "Branch name",
         create = "If true, create the branch; a branch that exists is refused, never reset"
@@ -2026,7 +2020,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         ticket = "Ticket id: the branch name and the worktrees' folder, `wt-<ticket>`",
         repos = "Member repo names to include",
@@ -2102,7 +2096,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         dirty_only = "Only checkouts with uncommitted changes or commits unpushed or unpulled, or with no upstream (default false)",
         table = "One aligned text table in place of a row per checkout (default false)"
@@ -2165,7 +2159,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         message = "Commit message",
         only_dirty = "If true (default), skip members with no staged changes",
@@ -2222,7 +2216,7 @@ impl WorkspacesService {
         }
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         tag = "Tag name",
         message = "Optional annotated-tag message"
@@ -2269,7 +2263,7 @@ impl WorkspacesService {
     // V5PARITY-22: workspaces.from_org — one-shot workspace creation.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name (must already be configured)",
         target_path = "Absolute filesystem path for the workspace (named target_path because synapse path-expands params named exactly 'path')",
         name = "Workspace name (defaults to org name)",
@@ -2475,7 +2469,7 @@ impl WorkspacesService {
     // V5PARITY-35: workspace-wide forges scoping.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         forges = "Comma-separated providers (github,codeberg,gitlab) | 'none' (= []) | 'unset' (= null)",
         filter = "Glob filter on member names (comma-separated)",
@@ -2566,7 +2560,7 @@ impl WorkspacesService {
     /// continues. When a member is an `{ref, dir}` object, its local
     /// `dir` is passed through so the checkout's `.hyperforge/config.toml`
     /// org + git remotes get flipped too.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         from_org = "Source org to move members off of",
         to_org = "Target org (must already be registered)",
@@ -2696,7 +2690,7 @@ impl WorkspacesService {
     /// `members` argument to pass to `workspaces.migrate_org(name,
     /// from_org, to_org, members=<moved>)` — diff first to discover, then
     /// migrate only what moved, never over-migrating the repos that stayed.
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         from_org = "Source org the repos were declared under",
         to_org = "Target org to check whether each repo moved into"
@@ -2873,7 +2867,7 @@ impl WorkspacesService {
     // V5PARITY-4: workspace-level analytics aggregates.
     // ==================================================================
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn repo_sizes(
         &self,
         name: String,
@@ -2881,7 +2875,7 @@ impl WorkspacesService {
         self.analytics_op(name, "size").await
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn loc(
         &self,
         name: String,
@@ -2889,7 +2883,7 @@ impl WorkspacesService {
         self.analytics_op(name, "loc").await
     }
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Workspace name",
         threshold = "Threshold in KB (default: 100)"
     ))]
@@ -2901,7 +2895,7 @@ impl WorkspacesService {
         self.analytics_op_large(name, threshold.unwrap_or(100) * 1024).await
     }
 
-    #[plexus_macros::method(params(name = "Workspace name"))]
+    #[operation(params(name = "Workspace name"))]
     pub async fn dirty(
         &self,
         name: String,

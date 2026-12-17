@@ -3,9 +3,9 @@
 Hyperforge runs the workspace's repos as one: status across every checkout,
 ticket worktrees, local cross-repo development, version bumps, releases,
 publishing to crates.io, Hackage and npm, release assets, pull requests and
-pipelines. The daemon serves Axon over Plexus Layers and Synapse over
-JSON-RPC on the same loopback port. Both clients use the same configuration,
-secrets and pipeline runs.
+pipelines. The daemon serves native Plexus Layers over a loopback WebSocket.
+The [compatibility bridge](compat/) is a separate crate for older services.
+Update callers to Axon before replacing a daemon that accepts Synapse.
 
 Use the Axon build from the Layers release kit to discover the service.
 
@@ -23,12 +23,12 @@ report. Check the exit status and read the error from standard error.
 Axon shows the supported flags in `--help`. Three flags use longer names
 to keep generated TypeScript clients valid. Use `--import-repos` with
 `orgs bootstrap`, `--is-private` with `repos migrate`, and `--is-protected`
-with `repos protect`. Synapse keeps `--import`, `--private`, and `--protected`.
+with `repos protect`.
 
-The workflow examples use this Synapse alias.
+The workflow examples use this Axon alias.
 
 ```bash
-alias hf='synapse -P 44104 lforge-v5 hyperforge'
+alias hf='axon -P 44104 hyperforge'
 hf                       # namespaces and root methods
 hf build                 # a namespace's methods
 hf build bump --help     # one method's parameters
@@ -60,13 +60,12 @@ take `--dry-run true`. Read the plan first.
 ## Install and run
 
 Cargo downloads the five Layers release candidates from crates.io and checks
-their hashes against `Cargo.lock`. The Synapse endpoint still uses the older
-Plexus libraries. The end-to-end check needs Python 3.11 or later, Git,
-Axon and Synapse. It starts a separate daemon with temporary state.
+their hashes against `Cargo.lock`. The end-to-end check needs Python 3.11 or later, Git
+and Axon. It starts a separate daemon with temporary state.
 
 ```bash
 cargo build --locked --release --bin hyperforge
-# Optional end-to-end check with Axon, Synapse and disposable repos
+# Optional end-to-end check with Axon and disposable repos
 HF_BIN="${CARGO_TARGET_DIR:-target}/release/hyperforge" python3 scripts/layers_axon.py
 ```
 
@@ -83,14 +82,25 @@ journalctl --user -u hyperforge -f                    # its log
 
 After replacing a running binary, run `systemctl --user restart hyperforge`.
 
-By default, the first message on each connection selects the protocol.
-For a Layers client that awaits the server hello before opening a call,
-start Hyperforge with `--layers-only`. That instance sends the hello
-immediately and accepts only Layers. Axon works in either mode.
+Each connection receives the Layers greeting immediately. The old
+`--layers-only` flag remains accepted for existing launchers.
 
-`synapse` is `plexus-synapse` from Hackage. It must be on `PATH`
-(`~/.local/bin` is not on a non-login ssh shell's) and wants a UTF-8 locale:
-`export LANG=C.UTF-8`.
+## Service implementation
+
+`hyperforge-methods` binds each marked Rust method directly to a Layers
+stream. The public input fields come from the same signature that decodes
+arguments. Each namespace declares a typed event record and a discriminator
+enum derived from the Rust events. Fields shared by different variants may
+be optional or JSON when their types conflict. The existing flat event
+format is preserved. `schema` returns the native interface description.
+
+```sh
+axon -j -P 44104 hyperforge build schema --method publish
+axon -j -P 44104 hyperforge ci 'pipeline[name=wasm-compat]' runs --limit 2
+cargo tree -p hyperforge -e normal
+cargo test --locked -p hyperforge
+cargo test --locked -p plexus-legacy-layers
+```
 
 ## Where things live
 

@@ -1,16 +1,14 @@
 //! `CiService` and `PipelineService` — the wire surface of pipelines (HYPERFORGE-22).
 //!
 //! `ci` is a child of the v5 root. Each registered pipeline is a dynamic
-//! child of `ci`, routed through the generated `ChildRouter::get_child`:
-//! `synapse -P 44104 lforge-v5 hyperforge ci <pipeline> <method>`. A
-//! pipeline's declaration is read from its repo at every call.
+//! child selected by name. Its declaration is read on every call.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_stream::stream;
 use futures::Stream;
-use plexus_core::plexus::{Activation, ChildSummary};
+
 use tokio::sync::{broadcast, mpsc};
 
 use super::events::{CiEvent, StageView};
@@ -60,36 +58,12 @@ impl CiService {
         Self { config_dir, store }
     }
 
-    /// A pipeline child's hash: its schema's, its name, its repo and its
-    /// declaration. Synapse caches a child's schema by this hash and treats
-    /// a hash seen twice as a cycle, so each pipeline needs its own.
-    fn child_hash(&self, d: &Declared) -> String {
-        use std::hash::{Hash, Hasher};
-        let child = PipelineService {
-            name: d.spec.name.clone(),
-            config_dir: self.config_dir.clone(),
-            store: self.store.clone(),
-        };
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        Activation::plugin_schema(&child).hash.hash(&mut h);
-        d.spec.name.hash(&mut h);
-        d.repo.hash(&mut h);
-        serde_json::to_string(&d.spec).unwrap_or_default().hash(&mut h);
-        format!("{:016x}", h.finish())
-    }
 }
 
-#[plexus_macros::activation(
-    trait = "CiApi",
-    methods = marked,
-    namespace = "ci",
-    description = "Pipelines declared in repos' .hyperforge/pipelines.toml; each pipeline is a child (HYPERFORGE-22)",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(CiEvent)]
 impl CiService {
     /// A registered pipeline, by name.
-    #[plexus_macros::child(list = "pipeline_names")]
-    fn pipeline(&self, name: &str) -> Option<PipelineService> {
+    pub(crate) fn pipeline(&self, name: &str) -> Option<PipelineService> {
         registry::find(&self.config_dir, name).map(|d| PipelineService {
             name: d.spec.name,
             config_dir: self.config_dir.clone(),
@@ -97,43 +71,12 @@ impl CiService {
         })
     }
 
-    /// Names of every registered pipeline (for `list_children`), spelled as
-    /// in `plugin_children`.
-    fn pipeline_names(&self) -> impl Stream<Item = String> + Send + 'static {
-        let names: Vec<String> = registry::declared(&self.config_dir)
-            .map(|(d, _)| d.into_iter().map(|d| d.spec.name.replace('-', "_")).collect())
-            .unwrap_or_default();
-        futures::stream::iter(names)
-    }
-
-    /// Every registered pipeline, as a child in the schema. The namespace is
-    /// spelled with `_` for `-`: synapse turns a typed `menger-app` into
-    /// `menger_app` before it looks the child up, and `get_child` takes either.
-    pub fn plugin_children(&self) -> Vec<ChildSummary> {
-        registry::declared(&self.config_dir)
-            .map(|(d, _)| {
-                d.into_iter()
-                    .map(|d| ChildSummary {
-                        description: format!(
-                            "Pipeline `{}` from {} ({} stages)",
-                            d.spec.name,
-                            d.repo.display(),
-                            d.spec.stages.len()
-                        ),
-                        namespace: d.spec.name.replace('-', "_"),
-                        hash: self.child_hash(&d),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Run repos' `[ci]` runners from `.hyperforge/config.toml`
     /// (HYPERFORGE-57): one repo by path, or every member of a workspace that
     /// declares them, in workspace order. A failed step stops that repo's later
     /// steps; other repos still run. Ends with a result table, and with an
     /// error when anything failed.
-    #[plexus_macros::method(params(
+    #[operation(params(
         path = "One repo's directory",
         name = "A workspace: every member that declares [ci]",
         include = "Members to run (globs on repo name; default all)",
@@ -287,7 +230,7 @@ impl CiService {
     /// Register a repo's pipelines (its .hyperforge/pipelines.toml). The path
     /// is kept in the config dir; a name already registered from another
     /// repo is refused, and so is a file that does not parse.
-    #[plexus_macros::method(params(path = "The repo's directory"))]
+    #[operation(params(path = "The repo's directory"))]
     pub async fn add(&self, path: String) -> impl Stream<Item = CiEvent> + Send + 'static {
         let config_dir = self.config_dir.clone();
         stream! {
@@ -302,7 +245,7 @@ impl CiService {
     }
 
     /// Unregister a repo. Its runs stay kept.
-    #[plexus_macros::method(params(path = "The repo's directory, as registered"))]
+    #[operation(params(path = "The repo's directory, as registered"))]
     pub async fn remove(&self, path: String) -> impl Stream<Item = CiEvent> + Send + 'static {
         let config_dir = self.config_dir.clone();
         stream! {
@@ -318,7 +261,7 @@ impl CiService {
 
     /// Every registered pipeline: its repo and its stages. A registered repo
     /// whose file no longer reads is said as an error.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn pipelines(&self) -> impl Stream<Item = CiEvent> + Send + 'static {
         let config_dir = self.config_dir.clone();
         stream! {
@@ -345,24 +288,11 @@ pub struct PipelineService {
     store: Arc<CiStore>,
 }
 
-impl PipelineService {
-    fn pipeline_name(&self) -> &str {
-        &self.name
-    }
-}
-
-#[plexus_macros::activation(
-    trait = "PipelineApi",
-    methods = marked,
-    namespace = "pipeline",
-    namespace_fn = "pipeline_name",
-    description = "A pipeline: start a run, trigger its stages, read its runs and logs",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(CiEvent)]
 impl PipelineService {
     /// The pipeline as declared: its stages with their needs, trigger,
     /// outputs and env.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn describe(&self) -> impl Stream<Item = CiEvent> + Send + 'static {
         let config_dir = self.config_dir.clone();
         let name = self.name.clone();
@@ -376,7 +306,7 @@ impl PipelineService {
 
     /// Start a new run: answers its number at once, then runs every `auto`
     /// stage whose needs are met, in order, streaming their states and logs.
-    #[plexus_macros::method(params(by = "Who starts it (default: the daemon's user)"))]
+    #[operation(params(by = "Who starts it (default: the daemon's user)"))]
     pub async fn start(&self, by: Option<String>) -> impl Stream<Item = CiEvent> + Send + 'static {
         let config_dir = self.config_dir.clone();
         let name = self.name.clone();
@@ -415,7 +345,7 @@ impl PipelineService {
     /// Run a stage on a run, with the outputs of its needs from that run.
     /// Refused while a need has not succeeded there. Again is a new attempt.
     /// When it succeeds, the `auto` stages that need it run.
-    #[plexus_macros::method(params(
+    #[operation(params(
         run = "Run number",
         stage = "Stage name",
         by = "Who triggers it (default: the daemon's user)"
@@ -460,7 +390,7 @@ impl PipelineService {
     }
 
     /// The pipeline's runs, newest first.
-    #[plexus_macros::method(params(limit = "At most this many (default 20)"))]
+    #[operation(params(limit = "At most this many (default 20)"))]
     pub async fn runs(&self, limit: Option<u32>) -> impl Stream<Item = CiEvent> + Send + 'static {
         let store = self.store.clone();
         let name = self.name.clone();
@@ -472,7 +402,7 @@ impl PipelineService {
     }
 
     /// One run: each stage's state, attempts, outputs and times.
-    #[plexus_macros::method(params(run = "Run number"))]
+    #[operation(params(run = "Run number"))]
     pub async fn get(&self, run: u64) -> impl Stream<Item = CiEvent> + Send + 'static {
         let store = self.store.clone();
         let name = self.name.clone();
@@ -487,7 +417,7 @@ impl PipelineService {
     /// A run's current state, then each change (`stage_started`, `log`,
     /// `stage_finished`) until nothing runs on it; with --follow true it stays
     /// open.
-    #[plexus_macros::method(params(
+    #[operation(params(
         run = "Run number",
         follow = "Stay open after the run is idle (default false)"
     ))]
@@ -533,7 +463,7 @@ impl PipelineService {
 
     /// A stage's log on a run, line by line (its latest attempt unless
     /// --attempt names one).
-    #[plexus_macros::method(params(
+    #[operation(params(
         run = "Run number",
         stage = "Stage name",
         attempt = "Attempt number (default: the latest)"
@@ -572,7 +502,7 @@ impl PipelineService {
     }
 
     /// Stop a running stage and its whole process group; it ends canceled.
-    #[plexus_macros::method(params(run = "Run number", stage = "Stage name"))]
+    #[operation(params(run = "Run number", stage = "Stage name"))]
     pub async fn cancel(&self, run: u64, stage: String) -> impl Stream<Item = CiEvent> + Send + 'static {
         let store = self.store.clone();
         let name = self.name.clone();

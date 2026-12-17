@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HYPERFORGE-70. Run HF_BIN=target/debug/hyperforge python3 scripts/layers_axon.py.
 
-Requires Python 3.11+, Git, Axon and Synapse. AXON_BIN and SYNAPSE_BIN can
+Requires Python 3.11+, Git and Axon. AXON_BIN can
 select specific clients. Only a new daemon with disposable state is used.
 """
 
@@ -159,7 +159,7 @@ def failure_reports(cli):
     print("Bootstrap, migration and both manifest failures preserved their diagnostics")
 
 
-def exercise(root, env, daemon, port, axon, synapse):
+def exercise(root, env, daemon, port, axon):
     ws = root / "ws"
     index = ws / "index"
     before = snapshot(ws, env)
@@ -180,17 +180,9 @@ def exercise(root, env, daemon, port, axon, synapse):
             return rows, failure
         return rows
 
-    def legacy(*args):
-        answer = root / "synapse.jsonl"
-        run(env, root, synapse, "--no-hold", "--reconnect-for", "0", "-j", "-o", answer,
-            "-P", port, "lforge-v5", "hyperforge", *args)
-        wire = [json.loads(line) for line in answer.read_text().splitlines()]
-        assert wire[-1]["type"] == "done" and not any(r["type"] == "error" for r in wire), wire
-        return [r["content"] for r in wire if r["type"] == "data"]
-
     failure_reports(cli)
 
-    # Exercise enum cases and booleans across both protocols, with no forge
+    # Exercise enum cases and booleans through Layers, with no forge
     # access. This token exists only in the isolated test store.
     bootstrap = ["bootstrap", "--name", "fixture", "--provider", "github",
                  "--import-repos", "false", "--token", "synthetic-fixture-token"]
@@ -198,7 +190,7 @@ def exercise(root, env, daemon, port, axon, synapse):
     assert plan[-1]["type"] == "bootstrap_done" and not (root / "config/orgs/fixture.yaml").exists()
     saved = cli(*bootstrap, place="orgs")
     assert saved[-1]["type"] == "bootstrap_done" and "synthetic-fixture-token" not in json.dumps(saved)
-    assert legacy("orgs", "list")[0]["name"] == "fixture"
+    assert cli("list",place="orgs")[0]["name"] == "fixture"
     cred, = cli("set_credential", "--org", "fixture", "--key", "/tmp/fixture-only",
                 "--credential-type", "ssh-key", "--dry-run", "true", place="orgs")
     assert cred["entry"]["type"] == "ssh_key" and cred["dry_run"], cred
@@ -216,7 +208,7 @@ def exercise(root, env, daemon, port, axon, synapse):
     # Resolve the same selected child before and after a registry change on the other protocol.
     repo = ws / "app"
     child = "pipeline[name=trial-example]"
-    added, = legacy("ci", "add", "--path", repo)
+    added, = cli("add", "--path", repo, place="ci")
     assert added["type"] == "repo_added" and added["pipelines"] == ["trial-example"], added
     pipeline, = cli("pipelines", place="ci")
     assert pipeline["name"] == "trial-example" and pipeline["repo"] == str(repo), pipeline
@@ -235,11 +227,11 @@ def exercise(root, env, daemon, port, axon, synapse):
     record, = cli(child, "get", "--run", "1", place="ci")
     assert record["run"]["stages"][-1]["state"] == "failed", record
     assert cli(child, "watch", "--run", "1", "--follow", "false", place="ci")[0] == record
-    removed, = legacy("ci", "remove", "--path", repo)
+    removed, = cli("remove", "--path", repo, place="ci")
     assert removed["type"] == "repo_removed" and removed["pipelines"] == ["trial-example"], removed
     assert cli("pipelines", place="ci") == []
     cli(child, "describe", place="ci", error="not-found")
-    print("Synapse CI registration, Axon lookup, u32 limits and removal passed")
+    print("Layers CI registration, Axon lookup, u32 limits and removal passed")
 
     for method in ("publish_plan", "publish"):
         help_text = run(env, root, axon, "-P", port, "hyperforge", "build", method, "--help").stdout
@@ -249,8 +241,8 @@ def exercise(root, env, daemon, port, axon, synapse):
         assert all(flag in help_text.split() for flag in flags), help_text
 
     plan = cli("publish_plan", *filters)
-    synapse_plan = legacy("build", "publish_plan", *filters)
-    assert plan == synapse_plan, (plan, synapse_plan)
+    replayed_plan = cli("publish_plan", *filters)
+    assert plan == replayed_plan, (plan, replayed_plan)
     planned = [(r["name"], r["action"]) for r in plan if r["type"] == "publish_planned"]
     assert planned == [("hf70-runtime", "candidate"), ("hf70-app", "candidate"),
                        ("hf70-tool", "private")], planned
@@ -261,7 +253,7 @@ def exercise(root, env, daemon, port, axon, synapse):
     cli(*publish, "--closure", "false", error="validation")
     assert snapshot(ws, env) == before and index.read_text() == "offline"
     assert not (ws / "checks").exists() and not (ws / "uploads").exists()
-    print(f"Axon and Synapse matched on port {port} for all {len(plan)} plan events")
+    print(f"Two independent Axon calls matched on port {port} for all {len(plan)} plan events")
 
     index.unlink()
     rows = index / "hf/70"
@@ -288,7 +280,7 @@ def exercise(root, env, daemon, port, axon, synapse):
         active, = cli("publish_status", *name)
         assert active["state"] == "rehearsing" and active["current"] == ORDER[:1], active
         assert active["execute"] and not active["stop_requested"] and active["published"] == []
-        assert legacy("build", "publish_status", *name) == [active]
+        assert cli("publish_status", *name) == [active]
         cli(*publish, error="publish_busy")
         cli("publish_stop", *name, "--run", "stale", error="publish_stop")
         stopping, = cli("publish_stop", *name, "--run", active["run"])
@@ -308,7 +300,7 @@ def exercise(root, env, daemon, port, axon, synapse):
     assert stopped["published"] == [] and snapshot(ws, env) == before
     assert not (ws / "uploads").exists() and not (ws / "runtime/Cargo.lock").exists()
     cli("publish_stop", *name, "--run", active["run"], error="publish_stop")
-    print("Disconnected Axon, checked the live run via both clients, refused overlap and stopped safely")
+    print("Disconnected Axon, checked the live run via a new connection, refused overlap and stopped safely")
     (ws / "fail-check").touch()
     cli(*execute, error="dry_run_failed")
     failed, = cli("publish_status", *name)
@@ -341,7 +333,6 @@ def main():
         raise SystemExit("Use HF_BIN=/path/to/hyperforge python3 scripts/layers_axon.py without -O")
     hf = binary(os.environ["HF_BIN"])
     axon = binary(os.getenv("AXON_BIN", "axon"))
-    synapse = binary(os.getenv("SYNAPSE_BIN", "synapse"))
     with tempfile.TemporaryDirectory(prefix="hf70-") as private:
         root = Path(private).resolve()
         env = isolated(root)
@@ -363,7 +354,7 @@ def main():
                     time.sleep(0.05)
             else:
                 raise RuntimeError(f"Hyperforge did not start on port {port}")
-            exercise(root, env, daemon, str(port), axon, synapse)
+            exercise(root, env, daemon, str(port), axon)
         finally:
             daemon.terminate()
             daemon.wait(timeout=10)

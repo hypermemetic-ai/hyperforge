@@ -7,7 +7,7 @@ use std::process::Command;
 
 use futures::StreamExt;
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -58,14 +58,7 @@ fn rig() -> Rig {
 
 async fn call(rig: &Rig, method: &str, params: Value) -> Vec<Value> {
     let service = HyperforgeService::new(rig.config.clone());
-    let mut stream = service.call(method, params, None, None).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        if let PlexusStreamItem::Data { content, .. } = item {
-            events.push(content.into_value());
-        }
-    }
-    events
+    support::events(&service, method, params).collect().await
 }
 
 fn release(execute: bool) -> Value {

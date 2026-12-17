@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use hyperforge::v5::ops::images::{plan_delete, plan_push, Api, PushArgs, Registry, Version};
 use hyperforge::v5::service::HyperforgeService;
-use plexus_core::plexus::{Activation, PlexusStreamItem};
+mod support;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -338,14 +338,7 @@ async fn a_failed_push_names_what_was_pushed() {
 
 async fn wire(config: &Path, method: &str, params: Value) -> Vec<Value> {
     let service = HyperforgeService::new(config.to_path_buf());
-    let mut stream = service.call(method, params, None, None).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        if let PlexusStreamItem::Data { content, .. } = item {
-            events.push(content.into_value());
-        }
-    }
-    events
+    support::events(&service, method, params).collect().await
 }
 
 /// The only test that sets `HF_REGISTRY_API_URL` and `HF_CONTAINER_CLI`.

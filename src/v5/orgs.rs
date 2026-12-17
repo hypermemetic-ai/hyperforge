@@ -139,17 +139,11 @@ impl OrgsService {
 // ---------------------------------------------------------------------
 
 /// Orgs CRUD and credentials. Methods are attached by V5ORGS tickets.
-#[plexus_macros::activation(
-    trait = "OrgsApi",
-    methods = marked,
-    namespace = "orgs",
-    description = "Orgs CRUD",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(OrgsEvent)]
 impl OrgsService {
     /// `orgs.list` — stream one `OrgSummary` event per org on disk,
     /// ascending by `OrgName`. No inputs. Read-only. (V5ORGS-2)
-    #[plexus_macros::method(description = "List orgs as OrgSummary events")]
+    #[operation(description = "List orgs as OrgSummary events")]
     pub async fn list(&self) -> impl Stream<Item = OrgsEvent> + Send + 'static {
         let orgs_dir = self.orgs_dir();
         stream! {
@@ -181,7 +175,7 @@ impl OrgsService {
     /// `orgs.get` — return the `OrgDetail` for one org. Credentials are
     /// returned as refs only (key + type); resolved plaintext never
     /// appears in the event stream. (V5ORGS-3)
-    #[plexus_macros::method(
+    #[operation(
         description = "Get an org's detail (never leaks secret values)",
         params(org = "Org name")
     )]
@@ -227,7 +221,7 @@ impl OrgsService {
     /// `orgs.create` — write a new `orgs/<name>.yaml` atomically. The
     /// org is created empty (no credentials, no repos); adding those is
     /// the job of V5ORGS-7 / V5REPOS. (V5ORGS-4)
-    #[plexus_macros::method(
+    #[operation(
         description = "Create a new org yaml",
         params(
             name = "Org name (filename-safe)",
@@ -297,7 +291,7 @@ impl OrgsService {
 
     /// `orgs.delete` — remove an `orgs/<name>.yaml` from local disk.
     /// No forge-side deletion (README invariant 4). (V5ORGS-5)
-    #[plexus_macros::method(
+    #[operation(
         description = "Delete an org yaml (local filesystem only)",
         params(
             org = "Org name",
@@ -352,7 +346,7 @@ impl OrgsService {
     /// through the V5CORE-3 load/save round-trip. Omitting every
     /// optional field is a typed no-op error, never a silent success.
     /// (V5ORGS-6)
-    #[plexus_macros::method(
+    #[operation(
         description = "Patch org provider without touching credentials or repos",
         params(
             org = "Org name",
@@ -430,7 +424,7 @@ impl OrgsService {
     /// replace in place preserving index. Keys MUST be `secrets://…`
     /// refs or absolute filesystem paths — plaintext secrets are
     /// rejected at the wire boundary. (V5ORGS-7)
-    #[plexus_macros::method(
+    #[operation(
         description = "Add or replace one credential entry by key",
         params(
             org = "Org name",
@@ -529,7 +523,7 @@ impl OrgsService {
     /// whose `key` equals the input. Order of remaining entries is
     /// preserved. The secret store entry at the removed `key` is
     /// untouched — that's a separate user action. (V5ORGS-8)
-    #[plexus_macros::method(
+    #[operation(
         description = "Remove one credential entry by key",
         params(
             org = "Org name",
@@ -612,7 +606,7 @@ impl OrgsService {
     // V5PARITY-21: orgs.bootstrap — one-shot secret + org + cred + import.
     // ==================================================================
 
-    #[plexus_macros::method(params(
+    #[operation(params(
         name = "Org name",
         provider = "github | codeberg | gitlab",
         token = "Token value or special form (gh-token://, env://VAR)",

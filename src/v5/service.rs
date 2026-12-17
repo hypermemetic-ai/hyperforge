@@ -5,8 +5,6 @@
 //! (`version` + `config_dir`). V5CORE-6/7/8 attach child stubs,
 //! V5CORE-4 adds `resolve_secret`.
 //!
-//! plexus-macros 0.5 rejects activations with zero `#[method]`
-//! functions, so `status` ships from V5CORE-2 onwards.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -178,41 +176,30 @@ const BEGIN_STEPS: &[(&str, &str)] = &[
     ("workspaces.discover", "Name your checkouts: `workspaces discover --path <dir> --name <workspace>`"),
 ];
 
-#[plexus_macros::activation(
-    trait = "HyperforgeApi",
-    methods = marked,
-    namespace = "hyperforge",
-    description = "Hyperforge v5 root",
-    crate_path = "plexus_core"
-)]
+#[hyperforge_methods::namespace(HyperforgeV5Event)]
 impl HyperforgeService {
     /// Orgs namespace — CRUD + credentials. Methods attached by V5ORGS.
-    #[plexus_macros::child]
-    fn orgs(&self) -> OrgsService {
+    pub(crate) fn orgs(&self) -> OrgsService {
         OrgsService::new(self.state.config_dir.clone())
     }
 
     /// Repos namespace — CRUD + `ForgePort`. Methods attached by V5REPOS.
-    #[plexus_macros::child]
-    fn repos(&self) -> ReposService {
+    pub(crate) fn repos(&self) -> ReposService {
         ReposService::with_config_dir(self.state.config_dir.clone())
     }
 
     /// Workspaces namespace — CRUD + reconcile + sync. Methods attached by V5WS.
-    #[plexus_macros::child]
-    fn workspaces(&self) -> WorkspacesService {
+    pub(crate) fn workspaces(&self) -> WorkspacesService {
         WorkspacesService::new(self.state.config_dir.clone())
     }
 
     /// Secrets namespace — V5PARITY-7. RPC surface over the YAML store.
-    #[plexus_macros::child]
-    fn secrets(&self) -> crate::v5::secrets_service::SecretsService {
+    pub(crate) fn secrets(&self) -> crate::v5::secrets_service::SecretsService {
         crate::v5::secrets_service::SecretsService::new(self.state.config_dir.clone())
     }
 
     /// Build namespace — V5PARITY-9/10/11. Manifest, release, dist, exec.
-    #[plexus_macros::child]
-    fn build(&self) -> crate::v5::build_service::BuildService {
+    pub(crate) fn build(&self) -> crate::v5::build_service::BuildService {
         crate::v5::build_service::BuildService::with_state_dir(
             self.state.config_dir.clone(),
             self.state.state_dir.clone(),
@@ -220,20 +207,18 @@ impl HyperforgeService {
     }
 
     /// Images namespace — HYPERFORGE-59. Container images on the org's registry.
-    #[plexus_macros::child]
-    fn images(&self) -> crate::v5::images_service::ImagesService {
+    pub(crate) fn images(&self) -> crate::v5::images_service::ImagesService {
         crate::v5::images_service::ImagesService::new(self.state.config_dir.clone())
     }
 
     /// CI namespace — HYPERFORGE-22. Pipelines declared in repos; each
     /// registered pipeline is a dynamic child of `ci`.
-    #[plexus_macros::child]
-    fn ci(&self) -> CiService {
+    pub(crate) fn ci(&self) -> CiService {
         CiService::new(self.state.config_dir.clone(), self.state.ci.clone())
     }
 
     /// Return daemon version and config directory.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn status(&self) -> impl Stream<Item = HyperforgeV5Event> + Send + 'static {
         let version = env!("CARGO_PKG_VERSION").to_string();
         let config_dir_path = self.state.config_dir.clone();
@@ -259,7 +244,7 @@ impl HyperforgeService {
     /// `SecretResolver` capability (V5CORE-4 acceptance #1). Production
     /// callers use the trait directly; no other wire method emits
     /// resolved secrets (redaction rule from CONTRACTS §types).
-    #[plexus_macros::method(params(
+    #[operation(params(
         secret_ref = "secrets:// reference to resolve"
     ))]
     pub async fn resolve_secret(
@@ -293,7 +278,7 @@ impl HyperforgeService {
     /// `adapter.repo_exists("__nonexistent__")` against the configured
     /// provider — auth-protected endpoint, so a non-`auth` error means
     /// the cred is fine.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Optional org filter; default = all configured orgs"
     ))]
     pub async fn auth_check(
@@ -369,7 +354,7 @@ impl HyperforgeService {
 
     /// V5PARITY-7: report which credentials each org needs.
     /// One `auth_requirement` event per (org, provider, expected key).
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Optional org filter; default = all configured orgs"
     ))]
     pub async fn auth_requirements(
@@ -428,7 +413,7 @@ impl HyperforgeService {
 
     /// Re-read all yaml from disk. v5 currently re-reads per-call so
     /// this is a no-op invalidator; future caching makes it load-bearing.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn reload(&self) -> impl Stream<Item = HyperforgeV5Event> + Send + 'static {
         let config_dir = self.state.config_dir.clone();
         stream! {
@@ -453,7 +438,7 @@ impl HyperforgeService {
     }
 
     /// Show resolved global config: provider_map + default_workspace.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn config_show(&self) -> impl Stream<Item = HyperforgeV5Event> + Send + 'static {
         let config_dir = self.state.config_dir.clone();
         stream! {
@@ -486,7 +471,7 @@ impl HyperforgeService {
     /// Set an SSH-key credential on an org's forge block.
     /// Convenience wrapper over `orgs.set_credential` with SSH-specific
     /// shape; the underlying storage is identical.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         forge = "Provider name (github | codeberg | gitlab)",
         key = "Filesystem path to the SSH private key (~ expanded)"
@@ -550,7 +535,7 @@ impl HyperforgeService {
     }
 
     /// Read SSH key path(s) configured on an org. Never reveals file CONTENT.
-    #[plexus_macros::method(params(
+    #[operation(params(
         org = "Org name",
         forge = "Optional forge filter"
     ))]
@@ -607,7 +592,7 @@ impl HyperforgeService {
     /// Guided onboarding entry point. Idempotent.
     /// Creates `$HF_CONFIG/config.yaml` with the default provider_map
     /// if missing; then emits a list of next-step suggestions.
-    #[plexus_macros::method]
+    #[operation]
     pub async fn begin(&self) -> impl Stream<Item = HyperforgeV5Event> + Send + 'static {
         let config_dir = self.state.config_dir.clone();
         stream! {
@@ -646,7 +631,7 @@ impl HyperforgeService {
 
     /// Static scope/permission requirements per provider for full
     /// hyperforge functionality. Independent of any configured org.
-    #[plexus_macros::method(params(provider = "github | codeberg | gitlab"))]
+    #[operation(params(provider = "github | codeberg | gitlab"))]
     pub async fn auth_requirements_for(
         &self,
         provider: String,
@@ -677,7 +662,7 @@ impl HyperforgeService {
     /// Probe for known external auth sources on the daemon host.
     /// Without `--provider`, probes all three. Token values are NEVER
     /// included in the emitted events.
-    #[plexus_macros::method(params(provider = "Optional filter: github | codeberg | gitlab"))]
+    #[operation(params(provider = "Optional filter: github | codeberg | gitlab"))]
     pub async fn auth_detect_external(
         &self,
         provider: Option<String>,

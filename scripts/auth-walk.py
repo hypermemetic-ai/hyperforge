@@ -26,15 +26,13 @@ Which credentials? Two sources, in this order:
      yet (V5PARITY-37); until it does, the table below is the second
      source, checked against `secrets list_refs`.
 
-Needs a hyperforge daemon (spawned on demand if the port is closed) and a
-`synapse` that runs: $SYNAPSE, then PATH, then the newest build under the
-synapse checkout. Clipboard: wl-paste/wl-copy (Wayland), xclip, or pbpaste.
+Needs Hyperforge and Axon on PATH or AXON_BIN. The daemon starts on demand.
+Clipboard tools include wl-paste/wl-copy (Wayland), xclip and pbpaste.
 """
 from __future__ import annotations
 
 import argparse
 import atexit
-import glob
 import json
 import os
 import re
@@ -175,15 +173,11 @@ REGISTRY_KEYS = ["cargo/token", "npm/token", "hackage/token", "pypi/token"]
 # ---------------------------------------------------------------------
 # hyperforge: the daemon and the RPC
 
-def find_synapse(explicit: str | None) -> str:
-    cands = [explicit, os.environ.get("SYNAPSE"), shutil.which("synapse")]
-    for c in cands:
-        if c and os.path.exists(os.path.realpath(c)):
-            return c
-    built = glob.glob(f"{HOME}/dev/controlflow/hypermemetic/synapse/dist-newstyle/build/*/ghc-*/plexus-synapse-*/x/synapse/build/synapse/synapse")
-    if built:
-        return max(built, key=os.path.getmtime)
-    sys.exit("no runnable synapse: set $SYNAPSE (the one on PATH is a dangling symlink?)")
+def find_axon(explicit: str | None) -> str:
+    binary = shutil.which(explicit or os.environ.get("AXON_BIN") or "axon")
+    if not binary:
+        sys.exit("Install Axon or set AXON_BIN")
+    return binary
 
 
 def port_open(port: int) -> bool:
@@ -207,11 +201,11 @@ def ensure_daemon(port: int):
 
 
 class Hf:
-    def __init__(self, synapse: str, port: int):
-        self.synapse, self.port = synapse, port
+    def __init__(self, axon: str, port: int):
+        self.axon, self.port = axon, port
 
     def call(self, *args: str) -> list[dict]:
-        out = subprocess.run([self.synapse, "-P", str(self.port), "--json", "lforge-v5", "hyperforge", *args],
+        out = subprocess.run([self.axon, "-P", str(self.port), "-j", "hyperforge", *args],
                              capture_output=True, text=True, timeout=120)
         events = []
         for line in out.stdout.splitlines():
@@ -222,8 +216,8 @@ class Hf:
             c = d.get("content", d)
             if c.get("type") != "done":
                 events.append(c)
-        if out.returncode != 0 and not events:
-            sys.exit(f"synapse {' '.join(args[:2])} failed: {out.stderr.strip()[:200]}")
+        if out.returncode != 0:
+            sys.exit(f"Axon call failed for {args[0]}")
         return events
 
     def requirements(self) -> list[dict]:
@@ -322,12 +316,12 @@ def main():
     ap.add_argument("--no-cargo-login", action="store_true", help="for cargo/token: skip the extra `cargo login`")
     ap.add_argument("--timeout", type=float, default=600, help="seconds to wait per token (default 600)")
     ap.add_argument("--port", type=int, default=44104)
-    ap.add_argument("--synapse", help="path to a runnable synapse")
+    ap.add_argument("--axon", help="path to a runnable axon")
     a = ap.parse_args()
 
-    synapse = find_synapse(a.synapse)
+    axon = find_axon(a.axon)
     ensure_daemon(a.port)
-    hf = Hf(synapse, a.port)
+    hf = Hf(axon, a.port)
     paste_cmd, copy_cmd = clipboard_cmds()
 
     rows = hf.requirements()

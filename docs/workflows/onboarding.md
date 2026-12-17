@@ -9,14 +9,14 @@ CLI token with `gh-token://` and stores it under the org's secret reference.
 
 ## Manual setup
 
-`hf` is `synapse -P 44104 lforge-v5 hyperforge` (see the README).
+`hf` is `axon -P 44104 hyperforge` (see the README).
 
 1. Start the daemon (README, *Install and run*) and check `hf status`.
 2. Ask hyperforge what is missing: `hf begin` walks the steps in order and says which are done.
 3. Add an org with its forge token in one call:
    ```bash
    hf orgs bootstrap --name hypermemetic-ai --provider github --token gh-token:// --dry-run true
-   hf orgs bootstrap --name hypermemetic-ai --provider github --token gh-token:// --import true
+   hf orgs bootstrap --name hypermemetic-ai --provider github --token gh-token:// --import-repos true
    ```
    `gh-token://` borrows `gh auth token`; a literal token works too (it lands in the secret store).
 4. Make a workspace from the directory holding your checkouts, then check it:

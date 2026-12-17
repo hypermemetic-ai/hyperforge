@@ -1,58 +1,36 @@
-//! Translate named arguments and the v5 event envelope at the channel edge.
-use std::sync::Arc;
-
+//! Keep diagnostic failures until the operation has delivered its final report.
+use super::{failure, interface, Handler};
 use async_stream::try_stream;
-use futures::{Stream, StreamExt};
+use futures::{stream::BoxStream, StreamExt};
 use plexus::{fail, raw, Failure, Raw};
-use plexus_core::plexus::{PlexusError, PlexusStreamItem};
 use plexus_ir::{Field, Ty};
 use serde::de::{self, MapAccess, Visitor};
 use serde::Deserializer;
 use serde_json::{json, Map, Value};
 
-use super::{failure, interface, Operation, Service};
-
 pub(super) fn run(
-    service: Service,
-    method: Arc<Operation>,
+    method: &'static str,
+    handler: Handler,
     params: Raw,
-) -> impl Stream<Item = Result<Raw, Failure>> + Send {
+    fields: &[Field],
+) -> BoxStream<'static, Result<Raw, Failure>> {
+    let input = arguments(fields, &params);
     try_stream! {
-        let params = arguments(&method.params, &params)?;
-        let mut events = service.router_call(&method.path, params, None, None).await.map_err(call_error)?;
+        let mut events = handler(input?)?;
         let mut errors = Vec::new();
         let mut report_error = None;
         while let Some(item) = events.next().await {
-            match item {
-                PlexusStreamItem::Data { content, .. } => {
-                    let event = content.into_value();
-                    if is_diagnostic(&event) {
-                        // A release or a workspace run can still emit a final
-                        // report and finish cleanup after reporting a failure.
-                        errors.push(event);
-                    } else {
-                        if report_error.is_none() {
-                            report_error = report_failure(&method.name, &event);
-                        }
-                        yield raw(&event)?;
-                    }
-                }
-                PlexusStreamItem::Done { .. } => break,
-                PlexusStreamItem::Error { code, message, fields, .. } => {
-                    Err(fail(code.as_deref().unwrap_or("execution"), &message, fields))?;
-                }
-                PlexusStreamItem::Progress { message, percentage, .. } => {
-                    yield raw(&json!({"type": "progress", "message": message, "percentage": percentage}))?;
-                }
-                PlexusStreamItem::Request { .. } => {
-                    Err(failure("unsupported", "unexpected interactive request"))?;
-                }
+            let event = item?;
+            if is_diagnostic(&event) {
+                errors.push(event);
+            } else {
+                if report_error.is_none() {report_error = report_failure(method,&event);}
+                yield raw(&event)?;
             }
         }
-        if let Some(error) = diagnostics(&errors).or(report_error) {
-            Err(error)?;
-        }
+        if let Some(error)=diagnostics(&errors).or(report_error) {Err(error)?;}
     }
+    .boxed()
 }
 
 fn is_diagnostic(event: &Value) -> bool {
@@ -137,17 +115,6 @@ fn report_failure(method: &str, event: &Value) -> Option<Failure> {
             .unwrap_or("One or more operations failed"),
         event,
     ))
-}
-
-fn call_error(error: PlexusError) -> Failure {
-    let code = match error {
-        PlexusError::InvalidParams(_) => "invalid-params",
-        PlexusError::ActivationNotFound(_) | PlexusError::MethodNotFound { .. } => "not-found",
-        PlexusError::Unauthenticated(_) => "unauthenticated",
-        PlexusError::Forbidden { .. } => "forbidden",
-        _ => "execution",
-    };
-    failure(code, error)
 }
 
 // Decode directly from Raw so duplicate switches cannot silently overwrite
